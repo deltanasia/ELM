@@ -85,8 +85,14 @@ local CONFIG = {
   SaveFolder = "TDXMacros",
   ConfigFile = "TDXMacros/config.txt",
   AutoClaimInterval = 40,
-  ReplaceDelay = 3.5,
+  ReplaceDelay = 3.5,        -- torre comum: espera isso antes de recolocar
   ReplaceRetry = 0.5,
+  ReviveWait = 25,           -- torre que REVIVE sozinha: espera isso antes de recolocar
+  RebuildWait = 45,          -- torre que se RECONSTRÓI sozinha: espera isso antes de recolocar
+  -- Nomes exatos das torres (como aparecem no macro). Pode preencher depois.
+  -- Exemplo: ReviveTowers = { "Nome Da Torre" },
+  ReviveTowers = {},
+  RebuildTowers = {},
   PlaceConfirmWait = 4,
   UpgradeConfirmWait = 2,
   GuiRefreshInterval = 1,
@@ -624,13 +630,41 @@ function Net.on(name, fn)
 end
 Reg.byNum, Reg.byId, Reg.known, Reg.order, Reg.nextNum = {}, {}, {}, {}, 1
 Reg.gen = 0
+Reg.watchUntil = 0
+Reg.learned = {}
 function Reg.reset()
   Reg.byNum, Reg.byId, Reg.known, Reg.order, Reg.nextNum = {}, {}, {}, {}, 1
   Reg.gen = Reg.gen + 1
+  Reg.watchUntil = 0
 end
 function Reg.add(tw)
   Reg.byNum[tw.n] = tw
   Reg.order[#Reg.order + 1] = tw
+end
+-- Torres que voltam sozinhas (revivem / se reconstroem):
+-- vêm da lista em CONFIG ou foram aprendidas (voltaram sozinhas antes).
+function Reg.loadLearned()
+  Reg.learned = {}
+  for pair in tostring(Cfg.get("selfrecover", "")):gmatch("[^;]+") do
+    local nm, kind = pair:match("^(.-)=(%a+)$")
+    if nm and nm ~= "" and (kind == "revive" or kind == "rebuild" or kind == "auto") then
+      Reg.learned[nm] = kind
+    end
+  end
+end
+function Reg.learn(name, kind)
+  if not name or name == "" or Reg.learned[name] == kind then return end
+  Reg.learned[name] = kind
+  local out = {}
+  for nm, k in pairs(Reg.learned) do out[#out + 1] = nm .. "=" .. k end
+  table.sort(out)
+  Cfg.set("selfrecover", table.concat(out, ";"))
+end
+function Reg.kindOf(name)
+  if not name then return nil end
+  for _, n in ipairs(CONFIG.ReviveTowers) do if n == name then return "revive" end end
+  for _, n in ipairs(CONFIG.RebuildTowers) do if n == name then return "rebuild" end end
+  return Reg.learned[name]
 end
 Act.busy = false
 function Act.run(fn)
@@ -689,8 +723,25 @@ function Match.result()
   if Match.lives ~= nil then return (Match.lives <= 0) and "defeat" or "victory", false end
   return "unknown", false
 end
+-- diagnóstico: depois que uma torre morre, por 60s o F9 mostra o que o jogo manda
+local function watching() return os.clock() < (Reg.watchUntil or 0) end
+local function dump(v, d)
+  d = d or 0
+  if type(v) == "table" then
+    if d >= 2 then return "{...}" end
+    local out, n = {}, 0
+    for k, x in pairs(v) do
+      n += 1
+      if n > 8 then out[#out + 1] = "..."; break end
+      out[#out + 1] = tostring(k) .. "=" .. dump(x, d + 1)
+    end
+    return "{" .. table.concat(out, ",") .. "}"
+  end
+  return tostring(v)
+end
 -- handlers de eventos do servidor
 local function onSpawnTimers(a)
+  if watching() then log("diag timers: " .. dump(a)) end
   local e = type(a) == "table" and a[1]
   local id = type(e) == "table" and (e[1] or e.Hash) or e
   if type(id) ~= "number" or Reg.known[id] then return end
@@ -715,13 +766,25 @@ local function onUpgradeQueue(a)
     Recorder.confirmUp(id)
   end
 end
+-- Morte e volta das torres.
+--  IsAlive=false  -> morreu: agenda o Auto Replace (só agora; sem varredura constante)
+--  IsAlive=true no MESMO id -> voltou sozinha (revive/reconstrução): cancela o replace
 local function onAlive(d)
-  if type(d) ~= "table" or d.IsAlive ~= false then return end
+  if type(d) ~= "table" then return end
+  if d.IsAlive == false then Reg.watchUntil = os.clock() + 60 end
+  if watching() then log("diag vida: " .. dump(d)) end
   local n = Reg.byId[d.Hash]
   local tw = n and Reg.byNum[n]
-  if tw and not tw.sold then
-    tw.alive, tw.dead, tw.deadAt = false, true, os.clock()
-    log("torre " .. n .. " morreu")
+  if not tw or tw.sold then return end
+  if d.IsAlive == false then
+    tw.alive, tw.dead, tw.deadAt, tw.deathId = false, true, os.clock(), d.Hash
+    log("torre " .. n .. " morreu (" .. tostring(tw.name) .. ")")
+    if Recorder.active or Replayer.active then AutoReplace.schedule(tw) end
+  elseif d.IsAlive == true and tw.dead and d.Hash == tw.deathId then
+    local secs = os.clock() - (tw.deadAt or os.clock())
+    tw.dead, tw.alive = false, true
+    log(string.format("torre %d voltou sozinha após %.1fs (%s)", n, secs, tostring(tw.name)))
+    if not Reg.kindOf(tw.name) then Reg.learn(tw.name, "auto") end
   end
 end
 function Net.setupMatch()
@@ -743,6 +806,9 @@ function Net.setupMatch()
   Net.on("TowerSpawnTimersChanged", onSpawnTimers)
   Net.on("TowerUpgradeQueueUpdated", onUpgradeQueue)
   Net.on("TowerAliveStateChanged", onAlive)
+  Net.on("TowerFactoryQueueUpdated", function(...)
+    if watching() then log("diag fábrica: " .. dump({ ... })) end
+  end)
 end
 -- ============================================================
 --  SPEED (remote) — a velocidade fica nas configs do script
@@ -973,6 +1039,104 @@ function Lobby.start(macro)
   return false
 end
 -- ============================================================
+--  CODEC (argumentos de habilidades com mira)
+--  Texto sem vírgula e sem "|": cabe dentro da linha do macro.
+--  Tipos: z=nil, b=boolean, n=número, s=texto, v3=Vector3,
+--         v2=Vector2, cf=CFrame, t=tabela simples (1 nível).
+--  Argumentos separados por "~".
+-- ============================================================
+local Codec = {}
+local function esc(s)
+  return (tostring(s):gsub("[^%w%.%-]", function(c) return string.format("%%%02X", c:byte()) end))
+end
+local function unesc(s)
+  return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+local function fnum(n) return string.format("%.5f", n) end
+local function okNum(n) return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge end
+local function colon(s)
+  local t = {}
+  for p in (s .. ":"):gmatch("([^:]*):") do t[#t + 1] = p end
+  return t
+end
+-- devolve texto, e true se o valor não pôde ser salvo direito
+function Codec.enc(v, nested)
+  local t = typeof(v)
+  if t == "nil" then return "z" end
+  if t == "boolean" then return v and "b:1" or "b:0" end
+  if t == "number" then
+    if okNum(v) then return "n:" .. fnum(v) end
+    return "z", true
+  end
+  if t == "string" then return "s:" .. esc(v) end
+  if t == "Vector3" then return string.format("v3:%s:%s:%s", fnum(v.X), fnum(v.Y), fnum(v.Z)) end
+  if t == "Vector2" then return string.format("v2:%s:%s", fnum(v.X), fnum(v.Y)) end
+  if t == "CFrame" then
+    local p, r, u = v.Position, v.RightVector, v.UpVector
+    return string.format("cf:%s:%s:%s:%s:%s:%s:%s:%s:%s",
+      fnum(p.X), fnum(p.Y), fnum(p.Z), fnum(r.X), fnum(r.Y), fnum(r.Z), fnum(u.X), fnum(u.Y), fnum(u.Z))
+  end
+  if t == "table" then
+    if nested then return "z", true end
+    local parts, bad = {}, false
+    for k, x in pairs(v) do
+      local kt = type(k)
+      if kt == "string" or kt == "number" then
+        local ek = Codec.enc(k, true)
+        local ex, b = Codec.enc(x, true)
+        if b then bad = true end
+        parts[#parts + 1] = ek .. "=" .. ex
+      else
+        bad = true
+      end
+    end
+    return "t:" .. table.concat(parts, "&"), bad
+  end
+  return "z", true
+end
+function Codec.dec(tok)
+  if not tok or tok == "" or tok == "z" then return nil end
+  local tag, rest = tok:match("^(%w+):(.*)$")
+  if not tag then return nil end
+  if tag == "b" then return rest == "1" end
+  if tag == "n" then return tonumber(rest) end
+  if tag == "s" then return unesc(rest) end
+  if tag == "t" then
+    local out = {}
+    for entry in (rest .. "&"):gmatch("([^&]*)&") do
+      if entry ~= "" then
+        local k, v = entry:match("^([^=]*)=(.*)$")
+        local dk = k and Codec.dec(k)
+        if dk ~= nil then out[dk] = Codec.dec(v) end
+      end
+    end
+    return out
+  end
+  local p = colon(rest)
+  local nums = {}
+  for i, x in ipairs(p) do
+    nums[i] = tonumber(x)
+    if nums[i] == nil then return nil end
+  end
+  if tag == "v3" and #nums == 3 then return Vector3.new(nums[1], nums[2], nums[3]) end
+  if tag == "v2" and #nums == 2 then return Vector2.new(nums[1], nums[2]) end
+  if tag == "cf" and #nums == 9 then
+    local ok, cf = pcall(CFrame.fromMatrix,
+      Vector3.new(nums[1], nums[2], nums[3]),
+      Vector3.new(nums[4], nums[5], nums[6]),
+      Vector3.new(nums[7], nums[8], nums[9]))
+    if ok then return cf end
+  end
+  return nil
+end
+function Codec.decList(s)
+  local toks = {}
+  for tk in (tostring(s or "") .. "~"):gmatch("([^~]*)~") do toks[#toks + 1] = tk end
+  local out = { n = #toks }
+  for i, tk in ipairs(toks) do out[i] = Codec.dec(tk) end
+  return out
+end
+-- ============================================================
 --  RECORDER (espiona remotes via __namecall)
 -- ============================================================
 Recorder.active, Recorder.events, Recorder.handlers = false, {}, {}
@@ -982,7 +1146,7 @@ function Recorder.add(typ, data)
   Recorder.events[#Recorder.events + 1] = ev
   return ev
 end
--- ATENÇÃO: handlers rodam dentro do hook: sem chamadas com ":" e sem yield
+-- ATENÇÃO: handlers rodam dentro do hook: sem chamadas com ":" em instâncias e sem yield
 Recorder.handlers.PlaceTower = function(_, name, pos, rot)
   if type(name) ~= "string" or typeof(pos) ~= "Vector3" then return end
   local n = Reg.nextNum
@@ -1015,19 +1179,51 @@ Recorder.handlers.ChangeQueryType = function(id, idx)
   local tw = Reg.byNum[n]
   if tw then tw.target = tonumber(idx) or 0 end
 end
-Recorder.handlers.TowerUseAbilityRequest = function(id, idx)
+-- Habilidade: grava também os argumentos extras (mira: coordenadas etc.)
+--   sem mira: n,idx,mult        com mira: n,idx,ARGS,mult
+Recorder.handlers.TowerUseAbilityRequest = function(id, idx, ...)
   local n = Reg.byId[id]
   if not n then Recorder.unknown += 1; return end
-  Recorder.add("ABILITY", string.format("%d,%d,%s", n, tonumber(idx) or 1, fmtMult()))
-  log("habilidade gravada: torre " .. n)
+  local extra = table.pack(...)
+  local last = 0
+  for i = 1, extra.n do
+    if extra[i] ~= nil then last = i end
+  end
+  local toks, badType = {}, nil
+  for i = 1, last do
+    local s, bad = Codec.enc(extra[i])
+    toks[i] = s
+    if bad then badType = typeof(extra[i]) end
+  end
+  local a = tonumber(idx) or 1
+  if last == 0 then
+    Recorder.add("ABILITY", string.format("%d,%d,%s", n, a, fmtMult()))
+    log("habilidade gravada: torre " .. n)
+  else
+    local joined = table.concat(toks, "~")
+    Recorder.add("ABILITY", string.format("%d,%d,%s,%s", n, a, joined, fmtMult()))
+    log("habilidade com mira gravada: torre " .. n .. " args=" .. joined)
+    if badType then log("AVISO: argumento de habilidade não suportado (" .. tostring(badType) .. ")") end
+  end
 end
 -- Auto Skip (VIP): grava quando liga e quando desliga
 Recorder.handlers.RequestUpdateSetting = function(key, val)
   if key ~= "AutoSkip" then return end
   local on = (val == true)
   if Recorder.skipFirst == nil then Recorder.skipFirst = on end
+  Recorder.skipOn = on
   Recorder.add("AUTOSKIP", string.format("%d,%s", on and 1 or 0, fmtMult()))
   log(on and "AutoSkip ligado (gravado)" or "AutoSkip desligado (gravado)")
+end
+-- Pular wave manualmente (ignorado se o Auto Skip está ligado; no máximo 1 por wave)
+Recorder.handlers.SkipWaveVoteCast = function(v)
+  if v ~= true then return end
+  if Recorder.skipOn then return end
+  local w = math.max(Wave.current, 0)
+  if Recorder.skipWaves[w] then return end
+  Recorder.skipWaves[w] = true
+  Recorder.add("SKIP", string.format("1,%s", fmtMult()))
+  log("skip manual gravado: wave " .. w)
 end
 function Recorder.spy(remote, ...)
   if not Recorder.active then return end
@@ -1076,7 +1272,7 @@ function Recorder.start()
   if Replayer.active then Replayer.stop() end
   Reg.reset()
   Recorder.events, Recorder.upQ, Recorder.unknown, Recorder.confirmed = {}, {}, 0, 0
-  Recorder.skipFirst = nil
+  Recorder.skipFirst, Recorder.skipOn, Recorder.skipWaves = nil, false, {}
   Recorder.startWave = math.max(Wave.current, 0)
   Net.pending = nil
   Recorder.active = true
@@ -1086,14 +1282,20 @@ end
 function Recorder.stop()
   if not Recorder.active then return end
   Recorder.active = false
+  local firstAuto
+  for i, ev in ipairs(Recorder.events) do
+    if ev.type == "AUTOSKIP" then firstAuto = i; break end
+  end
   local events, towers, seen = {}, {}, {}
-  for _, ev in ipairs(Recorder.events) do
+  for i, ev in ipairs(Recorder.events) do
     local keep = true
     if ev.type == "PLACE" then
       local tw = Reg.byNum[ev.n]
       if not tw or not tw.id then keep = false end
     elseif ev.type == "UPGRADE" and Recorder.confirmed > 0 and not ev.ok then
       keep = false
+    elseif ev.type == "SKIP" and Recorder.skipFirst == false and (not firstAuto or i < firstAuto) then
+      keep = false   -- Auto Skip já estava ligado desde o início
     end
     if keep then
       events[#events + 1] = ev
@@ -1130,6 +1332,7 @@ end
 -- ============================================================
 Replayer.active, Replayer.stopFlag, Replayer.running, Replayer.token = false, false, false, 0
 Replayer.warned = {}
+Replayer.skipOn = false
 local function warnOnce(key, msg, dur)
   if Replayer.warned[key] then return end
   Replayer.warned[key] = true
@@ -1187,11 +1390,14 @@ function Replayer.upgrade(tw, path, qty, maxWait, halt)
   end
   return false
 end
-function Replayer.ability(tw, idx)
+-- args: argumentos extras gravados (mira). Sem mira: 4 nils, como o jogo faz.
+function Replayer.ability(tw, idx, args)
+  args = args or { n = 4 }
+  local cnt = math.max(args.n or 0, 4)
   for _ = 1, 20 do
     if abort() or Match.ended then return false end
     local done = Act.run(function()
-      local ok, res = Net.invoke("TowerUseAbilityRequest", tw.id, idx, nil, nil, nil, nil)
+      local ok, res = Net.invoke("TowerUseAbilityRequest", tw.id, idx, table.unpack(args, 1, cnt))
       return ok and res == true
     end)
     if done then return true end
@@ -1205,7 +1411,8 @@ function Replayer.waitAlive(tw)
     if tw.sold then return false end
     if tw.alive then return true end
     if not tw.dead and not tw.replacing then return false end
-    if not AutoReplace.enabled then return false end
+    -- sem Auto Replace só espera se a torre costuma voltar sozinha
+    if not AutoReplace.enabled and not Reg.kindOf(tw.name) then return false end
     task.wait(0.3)
   end
   return false
@@ -1214,7 +1421,14 @@ function Replayer.exec(ev)
   local f = split(ev.data)
   local typ = ev.type
   if typ == "AUTOSKIP" then
-    AutoSkip.set(f[1] == "1")
+    local on = (f[1] == "1")
+    Replayer.skipOn = on
+    AutoSkip.set(on)
+    return
+  end
+  if typ == "SKIP" then
+    -- com Auto Skip ligado o jogo já pula; só vota quando está desligado
+    if not Replayer.skipOn then Net.fire("SkipWaveVoteCast", true) end
     return
   end
   if typ == "PLACE" then
@@ -1239,7 +1453,9 @@ function Replayer.exec(ev)
     local idx = tonumber(f[2])
     if idx then Net.fire("ChangeQueryType", tw.id, idx); tw.target = idx end
   elseif typ == "ABILITY" then
-    Replayer.ability(tw, tonumber(f[2]) or 1)
+    local args
+    if #f >= 4 and f[3] ~= "" then args = Codec.decList(f[3]) end
+    Replayer.ability(tw, tonumber(f[2]) or 1, args)
   end
 end
 function Replayer.runEvents(macro)
@@ -1258,10 +1474,20 @@ function Replayer.runEvents(macro)
 end
 -- ============================================================
 --  AUTO REPLACE (gravação E reprodução)
+--  Só age quando uma torre MORRE (evento do jogo): nada de varredura.
+--  Torre que volta sozinha (revive / se reconstrói) tem prazo maior
+--  e o replace é cancelado se ela voltar antes.
 -- ============================================================
+AutoReplace.running = false
+function AutoReplace.waitFor(tw)
+  local k = Reg.kindOf(tw.name)
+  if k == "rebuild" then return CONFIG.RebuildWait end
+  if k then return CONFIG.ReviveWait end
+  return CONFIG.ReplaceDelay
+end
 function AutoReplace.job(tw, gen)
   local function halt()
-    return UNLOADED or Match.ended or Reg.gen ~= gen
+    return UNLOADED or Match.ended or Reg.gen ~= gen or not tw.dead
       or not (Recorder.active or (Replayer.active and not Replayer.stopFlag))
   end
   if Replayer.place(tw, math.huge, halt) then
@@ -1275,21 +1501,26 @@ function AutoReplace.job(tw, gen)
   end
   tw.replacing = false
 end
-function AutoReplace.start()
-  AutoReplace.running = true
-  task.spawn(function()
-    while AutoReplace.running and not UNLOADED do
-      task.wait(CONFIG.ReplaceRetry)
-      if AutoReplace.enabled and not Match.ended and (Recorder.active or Replayer.active) then
-        for _, tw in ipairs(Reg.order) do
-          if tw.dead and not tw.replacing and not tw.sold and (os.clock() - (tw.deadAt or 0)) >= CONFIG.ReplaceDelay then
-            tw.replacing = true
-            task.spawn(AutoReplace.job, tw, Reg.gen)
-          end
-        end
-      end
-    end
+function AutoReplace.schedule(tw)
+  local mark = tw.deadAt
+  if not mark or tw.sched == mark then return end
+  tw.sched = mark
+  local gen = Reg.gen
+  local delay = math.max(0, AutoReplace.waitFor(tw) - (os.clock() - mark))
+  task.delay(delay, function()
+    tw.sched = nil
+    if UNLOADED or Reg.gen ~= gen or Match.ended then return end
+    if not tw.dead or tw.sold or tw.replacing or tw.deadAt ~= mark then return end
+    if not AutoReplace.enabled or not (Recorder.active or (Replayer.active and not Replayer.stopFlag)) then return end
+    tw.replacing = true
+    task.spawn(AutoReplace.job, tw, gen)
   end)
+end
+-- ao ligar o Auto Replace: agenda as torres que já estão mortas
+function AutoReplace.rescan()
+  for _, tw in ipairs(Reg.order) do
+    if tw.dead and not tw.replacing and not tw.sold then AutoReplace.schedule(tw) end
+  end
 end
 -- Seleção de mapa (fase de votação)
 function Match.chooseMap(target)
@@ -1345,6 +1576,7 @@ function Replayer.matchRun(macro)
     -- velocidade vem das configs do script
     if Speed.mode ~= "OFF" then task.spawn(Speed.setMode, Speed.mode) end
     -- Auto Skip começa desligado; o macro liga/desliga nos momentos gravados
+    Replayer.skipOn = false
     AutoSkip.set(false)
     t0 = os.clock()
     while not abort() and Wave.current < 0 and os.clock() - t0 < 30 do task.wait(0.3) end
@@ -1450,6 +1682,7 @@ end
 -- ============================================================
 --  GUI
 -- ============================================================
+local FOOTER_Y = 264
 local function mk(class, props, parent)
   local inst = Instance.new(class)
   for k, v in pairs(props) do inst[k] = v end
@@ -1641,9 +1874,10 @@ function Gui.build()
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.accentText, Text = Lang.t("play"),
   }, root)
   corner(playBtn, 6)
+  -- lista de macros: fica ABAIXO do botão e empurra o rodapé (expande a janela)
   local macroDrop = mk("Frame", {
-    Name = "MacroDrop", Position = UDim2.new(0, 12, 0, 110), Size = UDim2.new(0, 376, 0, 118),
-    BackgroundColor3 = THEME.panel2, BorderSizePixel = 0, Visible = false, ZIndex = 20,
+    Name = "MacroDrop", Position = UDim2.new(0, 12, 0, 260), Size = UDim2.new(0, 376, 0, 0),
+    BackgroundColor3 = THEME.panel2, BorderSizePixel = 0, Visible = false, ClipsDescendants = true,
   }, root)
   corner(macroDrop, 8)
   mk("UIStroke", { Color = THEME.border, Thickness = 1 }, macroDrop)
@@ -1651,11 +1885,11 @@ function Gui.build()
     Position = UDim2.new(0, 4, 0, 4), Size = UDim2.new(1, -8, 1, -8), BackgroundTransparency = 1,
     BorderSizePixel = 0, ScrollBarThickness = 2, ScrollBarImageColor3 = THEME.accent,
     CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-    ScrollingDirection = Enum.ScrollingDirection.Y, ZIndex = 21,
+    ScrollingDirection = Enum.ScrollingDirection.Y,
   }, macroDrop)
   mk("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, macroScroll)
   local footer = mk("TextLabel", {
-    Position = UDim2.new(0, 12, 0, 264), Size = UDim2.new(0, 376, 0, 18), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 12, 0, FOOTER_Y), Size = UDim2.new(0, 376, 0, 18), BackgroundTransparency = 1,
     Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = THEME.sub,
     TextXAlignment = Enum.TextXAlignment.Center, Text = Lang.t("footer"),
   }, root)
@@ -1683,6 +1917,7 @@ function Gui.build()
   tReplace.holder.MouseButton1Click:Connect(function()
     AutoReplace.enabled = not AutoReplace.enabled
     Cfg.set("autoreplace", AutoReplace.enabled and "on" or "off")
+    if AutoReplace.enabled then AutoReplace.rescan() end
     Gui.refresh(true)
   end)
   tFast.holder.MouseButton1Click:Connect(function()
@@ -1763,10 +1998,56 @@ function Gui.toggleMinimize()
   if Gui.minimized and Gui.macrosOpen then Gui.toggleMacros() end
   if Gui.root then Gui.root.Visible = not Gui.minimized end
 end
+-- altura da lista conforme a quantidade de macros (máx. ~4 linhas, depois rola)
+function Gui.dropHeight()
+  local n = math.max(#(Gui.macros or {}), 1)
+  return clamp(n * 34 + 8, 46, 140)
+end
+-- Aplica o layout: lista aberta = janela cresce e empurra o rodapé; fechada = volta ao normal.
+-- Se não couber na tela, a janela sobe um pouco e volta ao fechar.
+function Gui.applyLayout(animate)
+  local r = Gui.refs
+  if not (Gui.root and r and r.macroDrop and r.footer) then return end
+  local open = Gui.macrosOpen
+  local dh = open and Gui.dropHeight() or 0
+  local extra = open and (dh + 6) or 0
+  local H = CONFIG.GuiH + extra
+  local vp = viewport()
+  local pos = Gui.root.Position
+  local newY
+  if open then
+    local base = Gui.shiftFrom or pos.Y.Offset
+    if base + H > vp.Y - 8 then
+      Gui.shiftFrom = base
+      newY = math.max(8, vp.Y - 8 - H)
+      Gui.shiftTo = newY
+    elseif Gui.shiftFrom then
+      newY = Gui.shiftFrom
+      Gui.shiftFrom, Gui.shiftTo = nil, nil
+    end
+  elseif Gui.shiftFrom then
+    if math.abs(pos.Y.Offset - (Gui.shiftTo or pos.Y.Offset)) < 3 then newY = Gui.shiftFrom end
+    Gui.shiftFrom, Gui.shiftTo = nil, nil
+  end
+  local info = TweenInfo.new(animate and 0.15 or 0, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+  local rootProps = { Size = UDim2.new(0, CONFIG.GuiW, 0, H) }
+  if newY then rootProps.Position = UDim2.new(0, pos.X.Offset, 0, newY) end
+  if open then r.macroDrop.Visible = true end
+  pcall(function()
+    TweenService:Create(Gui.root, info, rootProps):Play()
+    TweenService:Create(r.footer, info, { Position = UDim2.new(0, 12, 0, FOOTER_Y + extra) }):Play()
+    TweenService:Create(r.macroDrop, info, { Size = UDim2.new(0, 376, 0, dh) }):Play()
+  end)
+  if not open then
+    local function hide()
+      if not Gui.macrosOpen and r.macroDrop then r.macroDrop.Visible = false end
+    end
+    if animate then task.delay(0.17, hide) else hide() end
+  end
+end
 function Gui.toggleMacros()
   Gui.macrosOpen = not Gui.macrosOpen
-  if Gui.refs.macroDrop then Gui.refs.macroDrop.Visible = Gui.macrosOpen end
-  if Gui.macrosOpen then Gui.refreshMacros() end
+  if Gui.macrosOpen then Gui.refreshMacros() else Gui.applyLayout(true) end
   Gui.updateMacroBtn()
 end
 function Gui.selectMacro(name)
@@ -1799,11 +2080,11 @@ function Gui.refreshMacros()
       Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1, Font = Enum.Font.GothamMedium,
       TextSize = 12, TextColor3 = THEME.sub, Text = Lang.t("noMacros"), LayoutOrder = 1,
     }, scroll)
-    Gui.updateRows()
-    return
+  else
+    for i, name in ipairs(Gui.macros) do Gui.rows[name] = makeMacroRow(scroll, i, name) end
   end
-  for i, name in ipairs(Gui.macros) do Gui.rows[name] = makeMacroRow(scroll, i, name) end
   Gui.updateRows()
+  if Gui.macrosOpen then Gui.applyLayout(true) end
 end
 function Gui.updateRows()
   for name, row in pairs(Gui.rows or {}) do
@@ -1930,6 +2211,7 @@ local function init()
   Cfg.load()
   Webhook.load()
   Lang.load()
+  Reg.loadLearned()
   Toast.build()
   AutoClaim.enabled = false   -- travado até o teste do claim
   AutoReplace.enabled = (Cfg.get("autoreplace", "on") == "on")
@@ -1944,7 +2226,6 @@ local function init()
   end))
   if IN_MATCH then Net.setupMatch() elseif IN_LOBBY then Lobby.setup() end
   AutoClaim.start()
-  AutoReplace.start()
   Speed.startEnforcer()
   if IN_MATCH then
     installSpy()
