@@ -1,9 +1,6 @@
 --[[
 =====================================================================
   LGM 1.0.0
-  F7 = Gravar/Parar · F8 = Parar gravação · RightCtrl = Esconder/Mostrar
-  Escolha um macro na caixa e clique em PLAY (loop infinito; STOP para parar)
-  Grava e repete pelos remotes do jogo (sem mouse, sem câmera).
 =====================================================================
 ]]
 local G = getgenv()
