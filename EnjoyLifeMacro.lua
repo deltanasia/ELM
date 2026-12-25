@@ -1,6 +1,6 @@
 --[[
 =====================================================================
-  TDX Macro 1.0.0 — Madium Edition · AMOLED Black
+  LGM 1.0.0
   F7 = Gravar/Parar · F8 = Parar gravação · RightCtrl = Esconder/Mostrar
   Escolha um macro na caixa e clique em PLAY (loop infinito; STOP para parar)
   Grava e repete pelos remotes do jogo (sem mouse, sem câmera).
@@ -27,7 +27,7 @@ local UNLOADED = false
 local CONNECTIONS = {}
 local unload
 local function track(c) CONNECTIONS[#CONNECTIONS + 1] = c; return c end
-local function log(...) print("[TDX]", ...) end
+local function log(...) print("[LGM]", ...) end
 local function viewport()
   local cam = Workspace.CurrentCamera
   return (cam and cam.ViewportSize) or Vector2.new(1280, 720)
@@ -165,7 +165,7 @@ function Cfg.set(k, v) Cfg.data[k] = tostring(v); Cfg.save() end
 -- ============================================================
 local STRINGS = {
   pt = {
-    title = "TDX MACRO " .. CONFIG.Version,
+    title = "LGM " .. CONFIG.Version,
     statusIdle = "PARADO", statusRec = "GRAVANDO", statusReplay = "REPLAY",
     wave = "Wave", speedTitle = "VELOCIDADE",
     fastMode = "Modo Optimizado", autoClaim = "Auto Claim", autoReplace = "Auto Replace",
@@ -174,7 +174,7 @@ local STRINGS = {
     macrosTitle = "MACROS",
     footer = "F7 Gravar · F8 Parar · RightCtrl Esconder",
     play = "PLAY", stopPlay = "STOP",
-    loaded = "TDX Macro " .. CONFIG.Version .. " carregado",
+    loaded = "LGM " .. CONFIG.Version .. " carregado",
     fastOn = "Modo Optimizado ON", fastOff = "Modo Optimizado OFF",
     noMacros = "Nenhum macro salvo",
     selectMacro = "Selecione um macro primeiro",
@@ -199,7 +199,7 @@ local STRINGS = {
     overrideFail = "MapOverride recusado — usando re-roll",
   },
   en = {
-    title = "TDX MACRO " .. CONFIG.Version,
+    title = "LGM " .. CONFIG.Version,
     statusIdle = "IDLE", statusRec = "RECORDING", statusReplay = "REPLAY",
     wave = "Wave", speedTitle = "SPEED",
     fastMode = "Fast Mode", autoClaim = "Auto Claim", autoReplace = "Auto Replace",
@@ -208,7 +208,7 @@ local STRINGS = {
     macrosTitle = "MACROS",
     footer = "F7 Record · F8 Stop · RightCtrl Hide",
     play = "PLAY", stopPlay = "STOP",
-    loaded = "TDX Macro " .. CONFIG.Version .. " loaded",
+    loaded = "LGM " .. CONFIG.Version .. " loaded",
     fastOn = "Fast Mode ON", fastOff = "Fast Mode OFF",
     noMacros = "No saved macros",
     selectMacro = "Select a macro first",
@@ -277,7 +277,7 @@ function Store.read(name)
 end
 function Store.serialize(macro)
   local lines = {}
-  lines[#lines + 1] = "# TDX-MACRO " .. CONFIG.Version
+  lines[#lines + 1] = "# LGM " .. CONFIG.Version
   lines[#lines + 1] = "# Engine=2"
   lines[#lines + 1] = "# Map=" .. (macro.map or "N/A")
   lines[#lines + 1] = "# Mode=" .. (macro.mode or "N/A")
@@ -431,7 +431,7 @@ Toast.token = 0
 function Toast.build()
   local pg = LocalPlayer:WaitForChild("PlayerGui")
   local sg = Instance.new("ScreenGui")
-  sg.Name = "TDXMacroToast"
+  sg.Name = "LGMToast"
   sg.ResetOnSpawn = false
   sg.IgnoreGuiInset = true
   sg.DisplayOrder = 10000
@@ -468,25 +468,28 @@ end
 -- ============================================================
 --  FAST MODE
 --  Texturas, VFX, sombras e gráfico nível 1.
---  Não mexe em "Enabled" dos emissores (é o que o jogo usa nas
---  configurações de nametag effects): usa Rate/Transparency.
---  Ao desligar, só restaura o que ainda está como o script deixou.
+--  Tudo que o modo altera (inclusive o que nasce depois de ligar)
+--  é anotado e volta ao valor original ao desligar.
+--  Exceção de segurança: "Enabled" de fumaça/fogo/faíscas/efeitos de
+--  tela só volta se ainda estiver como o script deixou (desligado);
+--  assim não religa efeito que o jogo desligou (nametag effects).
+--  Emissores de partículas: nunca mexe no "Enabled" (usa Rate/Transparency).
 -- ============================================================
 Fast.enabled = false
+Fast.restoring = false
 Fast.token = 0
 Fast.originals = setmetatable({}, { __mode = "k" })
 local function noSeq() return NumberSequence.new(1) end
-local function setProp(inst, prop, value)
+local function setProp(inst, prop, value, guarded)
   local okR, cur = pcall(function() return inst[prop] end)
   if not okR then return end
   local s = Fast.originals[inst]
   if not s then s = {}; Fast.originals[inst] = s end
   if s[prop] ~= nil then return end
-  local t = typeof(value)
-  s[prop] = { cur, value, (t == "boolean" or t == "number" or t == "EnumItem") }
+  s[prop] = { cur, value, guarded == true }
   pcall(function() inst[prop] = value end)
 end
-local function applyFast(inst, late)
+local function applyFast(inst)
   pcall(function()
     if inst:IsA("ParticleEmitter") then
       setProp(inst, "Rate", 0)
@@ -494,7 +497,7 @@ local function applyFast(inst, late)
     elseif inst:IsA("Trail") or inst:IsA("Beam") then
       setProp(inst, "Transparency", noSeq())
     elseif inst:IsA("Smoke") or inst:IsA("Fire") or inst:IsA("Sparkles") or inst:IsA("PostEffect") then
-      if late then inst.Enabled = false else setProp(inst, "Enabled", false) end
+      setProp(inst, "Enabled", false, true)
     elseif inst:IsA("Light") then
       setProp(inst, "Brightness", 0)
     elseif inst:IsA("Atmosphere") then
@@ -511,7 +514,10 @@ local function applyFast(inst, late)
   end)
 end
 function Fast.enable(silent)
-  if Fast.enabled then return end
+  -- se ainda está restaurando de um desligamento anterior, espera terminar
+  local guard = 0
+  while Fast.restoring and guard < 300 do task.wait(0.1); guard += 1 end
+  if Fast.enabled or UNLOADED then return end
   Fast.enabled = true
   Fast.token += 1
   local token = Fast.token
@@ -530,14 +536,16 @@ function Fast.enable(silent)
     end
   end)
   Fast.connection = Workspace.DescendantAdded:Connect(function(d)
-    task.defer(function() if Fast.enabled then applyFast(d, true) end end)
+    task.defer(function()
+      if Fast.enabled and Fast.token == token then applyFast(d) end
+    end)
   end)
   task.spawn(function()
     local n = 0
     for _, root in ipairs({ Lighting, Workspace }) do
       for _, d in ipairs(root:GetDescendants()) do
         if not Fast.enabled or Fast.token ~= token then return end
-        applyFast(d, false)
+        applyFast(d)
         n += 1
         if n % 300 == 0 then task.wait() end
       end
@@ -549,6 +557,7 @@ end
 function Fast.disable(silent, keepCfg, noYield)
   if not Fast.enabled then return end
   Fast.enabled = false
+  Fast.restoring = true
   Fast.token += 1
   if Fast.connection then pcall(function() Fast.connection:Disconnect() end); Fast.connection = nil end
   local orig = Fast.originals
@@ -556,19 +565,21 @@ function Fast.disable(silent, keepCfg, noYield)
   pcall(function()
     if Fast.origQuality then settings().Rendering.QualityLevel = Fast.origQuality end
   end)
+  Fast.origQuality = nil
   if not keepCfg then Cfg.set("fastmode", "off") end
   if not silent then Toast.show(Lang.t("fastOff"), 2); Gui.refresh(true) end
   local n = 0
   for inst, props in pairs(orig) do
     for prop, rec in pairs(props) do
       pcall(function()
-        if rec[3] and inst[prop] ~= rec[2] then return end  -- o jogo mudou depois: não mexe
+        if rec[3] and inst[prop] ~= rec[2] then return end   -- só o "Enabled" protegido
         inst[prop] = rec[1]
       end)
     end
     n += 1
     if not noYield and n % 300 == 0 then task.wait() end
   end
+  Fast.restoring = false
 end
 -- ============================================================
 --  NET (remotes) · REG (torres) · ACT (mutex) · WAVE · MATCH
@@ -609,7 +620,7 @@ function Net.on(name, fn)
     if ok and ev then
       track(ev:Connect(function(...)
         local ok2, e = pcall(fn, ...)
-        if not ok2 then warn("[TDX] " .. name .. ": " .. tostring(e)) end
+        if not ok2 then warn("[LGM] " .. name .. ": " .. tostring(e)) end
       end))
     end
   end)
@@ -631,7 +642,7 @@ function Act.run(fn)
   Act.busy = true
   local ok, res = pcall(fn)
   Act.busy = false
-  if not ok then warn("[TDX] " .. tostring(res)); return false end
+  if not ok then warn("[LGM] " .. tostring(res)); return false end
   return res
 end
 function Wave.set(n)
@@ -828,13 +839,14 @@ local function macroUsesSkip(macro)
 end
 -- ============================================================
 --  AUTO CLAIM (lobby) — TRAVADO por enquanto
+--  Escopo: missões, tier do battlepass e missões do battlepass.
+--  (Recompensa diária e conquistas NÃO fazem parte.)
 -- ============================================================
 AutoClaim.enabled, AutoClaim.running = false, false
 function AutoClaim.once()
   if not IN_LOBBY then return end
-  local btn = pgFind("GUI.DailyRewards.claim")
-  if btn and btn:IsA("GuiButton") and isVisible(btn) then Input.fire(btn) end
-  -- TODO: missões / battlepass / conquistas (aguardando teste do claim)
+  -- TODO: missões / tier do battlepass / missões do battlepass
+  -- (aguardando os dados do teste do claim)
 end
 function AutoClaim.start()
   AutoClaim.running = true
@@ -858,7 +870,7 @@ function Webhook.send(kind, color, fields)
   if url == "" or not req then return end
   local payload = { embeds = { {
     title = "Auto Farm — " .. kind, color = color, fields = fields,
-    footer = { text = "TDX Macro " .. CONFIG.Version }, timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+    footer = { text = "LGM " .. CONFIG.Version }, timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
   } } }
   task.spawn(function()
     local ok, res = pcall(req, {
@@ -866,7 +878,7 @@ function Webhook.send(kind, color, fields)
       Body = HttpService:JSONEncode(payload),
     })
     if not ok or (type(res) == "table" and res.StatusCode and res.StatusCode >= 300) then
-      warn("[TDX] webhook falhou: " .. tostring(ok and res and res.StatusCode or res))
+      warn("[LGM] webhook falhou: " .. tostring(ok and res and res.StatusCode or res))
     end
   end)
 end
@@ -1426,7 +1438,7 @@ function Replayer.play(name, resumed)
     end)
     Replayer.running = false
     if Replayer.token == my then Replayer.active, Replayer.stopFlag = false, false end
-    if not ok then warn("[TDX] replay: " .. tostring(err)) end
+    if not ok then warn("[LGM] replay: " .. tostring(err)) end
     Gui.refresh(true)
     Gui.updateRows()
   end)
@@ -1520,7 +1532,7 @@ end
 function Gui.build()
   local pg = LocalPlayer:WaitForChild("PlayerGui")
   local sg = mk("ScreenGui", {
-    Name = "TDXMacroGui", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 9999,
+    Name = "LGMGui", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 9999,
     ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
   }, pg)
   Gui.screen = sg
@@ -1677,8 +1689,10 @@ function Gui.build()
     Gui.refresh(true)
   end)
   tFast.holder.MouseButton1Click:Connect(function()
-    if Fast.enabled then Fast.disable() else Fast.enable() end
-    Gui.refresh(true)
+    task.spawn(function()
+      if Fast.enabled then Fast.disable() else Fast.enable() end
+      Gui.refresh(true)
+    end)
   end)
   saveBtn.MouseButton1Click:Connect(function()
     Webhook.setUrl(webBox.Text)
@@ -1876,7 +1890,7 @@ local function bindHotkeys()
     end
   end
   pcall(function()
-    CAS:BindActionAtPriority("TDXMacroHotkeys", function(_, state, input)
+    CAS:BindActionAtPriority("LGMHotkeys", function(_, state, input)
       if state ~= Enum.UserInputState.Begin then return Enum.ContextActionResult.Pass end
       local kc = input.KeyCode
       if kc == Enum.KeyCode.F7 then fire("record"); return Enum.ContextActionResult.Sink end
@@ -1909,7 +1923,7 @@ unload = function(clearResume)
   pcall(function() Fast.disable(true, true, true) end)
   for _, c in ipairs(CONNECTIONS) do pcall(function() c:Disconnect() end) end
   CONNECTIONS = {}
-  pcall(function() CAS:UnbindAction("TDXMacroHotkeys") end)
+  pcall(function() CAS:UnbindAction("LGMHotkeys") end)
   if Gui.screen then pcall(function() Gui.screen:Destroy() end) end
   if Toast.gui then pcall(function() Toast.gui:Destroy() end) end
   G.TDX_UNLOAD = nil
