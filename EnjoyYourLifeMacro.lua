@@ -5,6 +5,8 @@
     # AutoSkip=NONE        -> sempre desligado
     # AutoSkip=ALL         -> sempre ligado
     # AutoSkip=1-5,9,12-20 -> ligado nessas waves, desligado nas outras
+  Webhook: procure "EDITE O EMBED AQUI" (CONFIG.Embed e textos wh*)
+  Nível máximo na última wave: CONFIG.MaxOut
 =====================================================================
 ]]
 local G = getgenv()
@@ -152,11 +154,11 @@ local CONFIG = {
   ReviveTowers = {},
   RebuildTowers = {},
   PlaceConfirmWait = 4,
-  UpgradeConfirmWait = 1.2,    -- confirmação do upgrade chega por evento; sem ela em 1.2s tenta de novo
+  UpgradeConfirmWait = 1.6,    -- confirmação do upgrade chega por evento; sem ela em 1.6s tenta de novo
   InvokeTimeout = 10,
-  EventTimeout = 300,
-  PlaceMaxWait = 240,
-  UpgradeMaxWait = 240,
+  EventTimeout = 0,            -- 0 = nenhum passo é cancelado por demora (só o fim da partida/PARAR)
+  PlaceMaxWait = math.huge,    -- infinito: espera o dinheiro até a partida acabar
+  UpgradeMaxWait = math.huge,  -- infinito
   CashRetryMin = 0.2,
   CashRetryMax = 1.5,
   ActGapMin = 0.12,
@@ -169,6 +171,11 @@ local CONFIG = {
   VipGamepassId = 655796534,
   MaxPlayHours = 6,            -- 0 = sem limite; passou disso, o replay para no lobby
   PassMaxAge = 1800,
+  MaxOut = {
+    Enabled = true,            -- na última wave (# Waves= do macro) sobe todas as torres ao máximo
+    FailsToMax = 3,            -- falhas seguidas sem confirmação = caminho considerado no máximo
+    RecheckEvery = 20,         -- de quanto em quanto tempo testa de novo um caminho "no máximo"
+  },
   Offsets = {
     Enabled = true,
     Max = 0.02,
@@ -193,12 +200,17 @@ local CONFIG = {
   GuiH = 288,
   EButtonSize = 56,
   FastBatch = 120,
+  -- ==========================================================
+  --  EDITE O EMBED AQUI  (webhook de Vitória / Derrota / Fim da partida)
+  --  Título, rodapé, cores e quais campos aparecem ficam neste bloco.
+  --  Os TEXTOS dos campos ficam em STRINGS (procure "EDITE O EMBED AQUI" lá).
+  -- ==========================================================
   Embed = {
     Username = "", AvatarUrl = "", Content = "",
     Title = "Auto Farm", ShowPlayer = true,
     Footer = "EYL {version}", FooterIcon = "",
     ThumbnailUrl = "", ImageUrl = "", Timestamp = true,
-    Colors = { start = 0x5865F2, win = 0x00E682, lose = 0xFF3B3B, neutral = 0x5865F2 },
+    Colors = { win = 0x00E682, lose = 0xFF3B3B, neutral = 0x5865F2 },
     Show = { overview = true, rewards = true, session = true, state = true, result = true, time = true },
   },
 }
@@ -305,6 +317,7 @@ local STRINGS = {
     claimNoPass = "Auto Claim: passe não identificado",
     claimOk = "Auto Claim: tier %s · %d recompensas · %d missões",
     claimHintQ = "abra a aba MISSÕES",
+    -- ====== EDITE O EMBED AQUI (textos em português) ======
     whWin = "Vitória", whLose = "Derrota", whEnd = "Fim da partida",
     whOverview = "Visão Geral",
     whStatus = "Status", whMode = "Modo", whMap = "Mapa",
@@ -316,7 +329,6 @@ local STRINGS = {
     whUnsure = "não confirmado",
     whStIdle = "PARADO", whStRec = "GRAVANDO", whStReplay = "REPRODUZINDO",
     whReturning = "Retornando ao lobby",
-    whStart = "Início da Partida", whInMatch = "Em partida",
   },
   en = {
     title = "EYL " .. CONFIG.Version,
@@ -362,6 +374,7 @@ local STRINGS = {
     claimNoPass = "Auto Claim: pass not identified",
     claimOk = "Auto Claim: tier %s · %d rewards · %d missions",
     claimHintQ = "open the QUESTS tab",
+    -- ====== EDITE O EMBED AQUI (texts in English) ======
     whWin = "Victory", whLose = "Defeat", whEnd = "Match End",
     whOverview = "Tower Overview",
     whStatus = "Status", whMode = "Mode", whMap = "Map",
@@ -373,7 +386,6 @@ local STRINGS = {
     whUnsure = "not confirmed",
     whStIdle = "IDLE", whStRec = "RECORDING", whStReplay = "REPLAYING",
     whReturning = "Returning to lobby",
-    whStart = "Match Start", whInMatch = "In match",
   },
 }
 function Lang.load()
@@ -521,8 +533,14 @@ function Store.parse(content)
         data = data or ""
         local d2 = data:match("^(.*)|%d+$")
         if d2 then data = d2 end
+        local wv, tm = tonumber(wave) or 0, tonumber(time) or 0
+        -- a wave 0 só dura ~15s: tempo maior que isso é erro de gravação antiga (contado desde que o script abriu)
+        if wv == 0 and tm > 14 then
+          tm = 13.5
+          m.clamped = (m.clamped or 0) + 1
+        end
         m.events[#m.events + 1] = {
-          wave = tonumber(wave) or 0, t = tonumber(time) or 0, type = typ, data = data,
+          wave = wv, t = tm, type = typ, data = data,
           mult = tonumber(data:match(",([%d%.]+)$")) or 1,
         }
       end
@@ -900,22 +918,39 @@ function Act.run(fn)
   if not ok then wlog(tostring(res)); return false end
   return res
 end
-function Wave.set(n)
+-- "at" = momento real em que a wave começou (ex.: quando o estado virou Running)
+function Wave.set(n, at)
   if type(n) ~= "number" then return end
   n = math.floor(n)
   if n == Wave.current then return end
   Wave.current = n
-  Wave.startClock = os.clock()
-  log("wave " .. n)
+  Wave.startClock = at or os.clock()
+  local alive, total = 0, 0
+  for _, tw in ipairs(Reg.order) do
+    if not tw.sold then
+      total += 1
+      if tw.alive then alive += 1 end
+    end
+  end
+  log(string.format("wave %d | dinheiro %s | vidas %s | torres vivas %d/%d",
+    n, Cash.last and fmtNum(Cash.last) or "N/A", Match.lives ~= nil and tostring(Match.lives) or "N/A", alive, total))
   Wave.bind:Fire(n)
 end
--- o texto da GUI só é confiável com sinal real do servidor: WSC visto OU estado "Running"
+-- o texto da GUI só é confiável com sinal real do servidor: WSC visto OU estado "Running".
+-- Sem nenhum WSC visto, só avança se a wave atual já durou ≥ 8s (a wave 0 dura ~15s).
 function Wave.poll()
   if not (Match.live() or Match.state == "Running") then return end
   local lbl = pgFind("Interface.GameInfoBar.Default.Wave.WaveText")
   local n = lbl and tonumber(tostring(lbl.Text):match("(%d+)"))
   if not n then return end
-  if Wave.current < 0 or n > Wave.current or (os.clock() - Wave.lastWSC) > 100 then Wave.set(n) end
+  local never = (Wave.lastWSC or 0) <= 0
+  if Wave.current < 0 then
+    Wave.set(n)
+  elseif never then
+    if n > Wave.current and (os.clock() - Wave.startClock) >= 8 then Wave.set(n) end
+  elseif n > Wave.current or (os.clock() - Wave.lastWSC) > 100 then
+    Wave.set(n)
+  end
 end
 function Wave.sync()
   if os.clock() - (Wave.lastSync or 0) < 4 then return end
@@ -925,6 +960,7 @@ end
 Match.state, Match.map, Match.mode, Match.lives, Match.vote = nil, nil, nil, nil, nil
 Match.ended, Match.endData, Match.assumed = false, nil, false
 Match.watchToken = 0
+Match.runningAt = nil
 function Match.live()
   return Match.assumed or ((Wave.lastWSC or 0) > 0 and Wave.current >= 1)
 end
@@ -1097,6 +1133,7 @@ local function onAlive(d)
   if not tw or tw.sold then return end
   if d.IsAlive == false then
     tw.alive, tw.dead, tw.deadAt, tw.deathId = false, true, os.clock(), d.Hash
+    tw.deaths = (tw.deaths or 0) + 1
     log("torre " .. n .. " morreu (" .. tostring(tw.name) .. ")")
     if Recorder.active or Replayer.active then AutoReplace.schedule(tw) end
   elseif d.IsAlive == true and tw.dead and d.Hash == tw.deathId then
@@ -1113,6 +1150,11 @@ function Net.setupMatch()
   Net.on("GameStateChanged", function(st, data)
     Match.state = st
     log("estado do jogo:", tostring(st))
+    if st == "Running" then
+      -- a contagem da wave 0 começa aqui; nem sempre o servidor manda o sinal da wave 0
+      Match.runningAt = os.clock()
+      if Wave.current < 0 then Wave.set(0, Match.runningAt) end
+    end
     if st == "EndScreen" then
       Match.ended = true
       Match.endData = type(data) == "table" and data or nil
@@ -1540,7 +1582,7 @@ function Claim.tick()
   if not ok then wlog("claim: " .. tostring(err)) end
 end
 -- ============================================================
---  WEBHOOK
+--  WEBHOOK (Vitória / Derrota / Fim da partida — sem embed de início)
 -- ============================================================
 Webhook.resultSent, Webhook.startedAt = false, 0
 function Webhook.load() Webhook.url = trim(Cfg.get("webhook", "")) end
@@ -1600,6 +1642,7 @@ local function whValue(x)
   if x == nil or x == "" or x == "N/A" then return "N/A" end
   return tostring(x)
 end
+-- EDITE O EMBED AQUI: linhas do campo "Visão Geral" (ordem e conteúdo)
 local function whOverview(macro, accLevel, bpLevel)
   local L, sep = Lang.t, "┃ "
   local statusTxt = Recorder.active and L("whStRec") or (Replayer.active and L("whStReplay") or L("whStIdle"))
@@ -1611,18 +1654,9 @@ local function whOverview(macro, accLevel, bpLevel)
     sep .. L("whBpLevel") .. ": " .. (bpLevel and tostring(bpLevel) or "N/A"),
   }, "\n")
 end
-function Webhook.begin(macro)
+-- só marca o início da partida (o tempo do webhook final conta a partir daqui); NÃO envia nada
+function Webhook.markStart()
   Webhook.resultSent, Webhook.startedAt = false, os.clock()
-  local L = Lang.t
-  local okL, accLevel, bpLevel = pcall(Levels.update)
-  if not okL then accLevel, bpLevel = nil, nil end
-  local sGold, sCrystals = Session.get()
-  local fields = {}
-  addField(fields, "overview", L("whOverview"), whOverview(macro, accLevel, bpLevel))
-  addField(fields, "session", L("whSession"), string.format("%s: %s | %s: %s",
-    L("whGold"), fmtNum(sGold), L("whCrystals"), fmtNum(sCrystals)))
-  addField(fields, "state", L("whState"), L("whInMatch"))
-  Webhook.post(buildEmbed(L("whStart"), CONFIG.Embed.Colors.start, fields))
 end
 function Webhook.finish(macro, result, sure)
   if Webhook.resultSent then return end
@@ -1836,7 +1870,10 @@ Recorder.active, Recorder.events, Recorder.handlers = false, {}, {}
 local function fmtMult() return string.format("%.2f", Speed.mult or 1) end
 function Recorder.add(typ, data)
   local w = math.max(Wave.current, 0)
-  local t = os.clock() - Wave.startClock
+  -- antes de qualquer sinal de wave, a referência é o momento em que a partida virou Running
+  local ref = Wave.startClock
+  if Wave.current < 0 and Match.runningAt then ref = Match.runningAt end
+  local t = os.clock() - ref
   if w == 0 and t > 14 then
     log(string.format("evento %s na wave 0 com t=%.1fs (além da contagem) — ajustado para 13.5s", typ, t))
     t = 13.5
@@ -1851,7 +1888,7 @@ Recorder.handlers.PlaceTower = function(_, name, pos, rot)
   Reg.nextNum = n + 1
   local ev = Recorder.add("PLACE", string.format("%d,%s,%.4f,%.4f,%.4f,%s,%s", n, name, pos.X, pos.Y, pos.Z, tostring(rot or 0), fmtMult()))
   ev.n, ev.tname = n, name
-  Reg.add({ n = n, name = name, pos = pos, rot = rot or 0, ups = {}, alive = true })
+  Reg.add({ n = n, name = name, pos = pos, rot = rot or 0, seq = {}, alive = true, deaths = 0 })
   Net.pushPending(n)
 end
 Recorder.handlers.TowerUpgradeRequest = function(id, path, qty)
@@ -1963,6 +2000,8 @@ function Recorder.spy(remote, ...)
   local h = Recorder.handlers[name]
   if h then h(...) end
 end
+-- cada upgrade confirmado vira NÍVEIS na sequência da torre (tw.seq = lista de caminhos),
+-- que é a receita usada pelo Auto Replace para reconstruir a torre
 function Recorder.confirmUp(id)
   if not Recorder.active then return end
   local q = Recorder.upQ and Recorder.upQ[id]
@@ -1972,7 +2011,11 @@ function Recorder.confirmUp(id)
     Recorder.confirmed += 1
     local n = Reg.byId[id]
     local tw = n and Reg.byNum[n]
-    if tw and ev.up then tw.ups[#tw.ups + 1] = ev.up end
+    if tw and ev.up then
+      for _ = 1, math.max(1, math.floor(tonumber(ev.up[2]) or 1)) do
+        tw.seq[#tw.seq + 1] = ev.up[1]
+      end
+    end
     log(string.format("UPGRADE confirmado pelo servidor: torre %s (%s)", tostring(n), tw and tostring(tw.name) or "?"))
   end
 end
@@ -2200,6 +2243,15 @@ end
 local function retryDelay(n)
   return math.min(CONFIG.ReplaceRetry * 1.5 ^ (n - 1), 2) + rand(0, 0.25)
 end
+-- níveis confirmados por caminho (tw.seq = lista de caminhos, um item por nível)
+local function seqCountIn(list, p)
+  local c = 0
+  for _, x in ipairs(list or {}) do if x == p then c += 1 end end
+  return c
+end
+local function lvText(tw)
+  return string.format("caminho 1 = %d, caminho 2 = %d", seqCountIn(tw.seq, 1), seqCountIn(tw.seq, 2))
+end
 function Replayer.placeOnce(tw, attempt)
   return Act.run(function()
     local startAt = os.clock()
@@ -2219,6 +2271,7 @@ function Replayer.placeOnce(tw, attempt)
       Replayer.lastPlaceErr = "ok=" .. tostring(ok) .. " res=" .. tostring(res)
       return false
     end
+    tw.upSentAt = nil -- torre nova: nenhuma confirmação de upgrade antiga vale
     local used = stampPick(attempt)
     if Cfg.get("placestamp", "clock") ~= used then
       Cfg.set("placestamp", used)
@@ -2256,6 +2309,9 @@ function Replayer.place(tw, maxWait, halt)
   end
   return false
 end
+-- um envio de upgrade + espera da confirmação do servidor.
+-- tw.upSentAt = momento do PRIMEIRO envio deste nível: uma confirmação atrasada
+-- de uma tentativa anterior ainda conta (não gasta dinheiro duas vezes).
 function Replayer.upgradeOnce(tw, path, qty)
   if not tw.id then task.wait(0.1); return false end
   if tw.upSentAt and (Net.upAt[tw.id] or 0) >= tw.upSentAt then
@@ -2265,26 +2321,30 @@ function Replayer.upgradeOnce(tw, path, qty)
   local id = tw.id
   local ok = Act.run(function()
     local t0 = os.clock()
-    tw.upSentAt = t0
+    if not tw.upSentAt then tw.upSentAt = t0 end
     Cash.mark = Cash.seq
     Net.fire("TowerUpgradeRequest", id, path, qty)
     local hit = waitEvent(Net.upBind, CONFIG.UpgradeConfirmWait, function(eid) return eid == id end)
-    if not hit and (Net.upAt[id] or 0) < t0 then return false end
+    if not hit and (Net.upAt[id] or 0) < tw.upSentAt then return false end
     tw.upSentAt = nil
     return true
   end)
   if not ok then Cash.pause(CONFIG.CashRetryMax) end
   return ok
 end
--- qty > 1 é enviado NÍVEL POR NÍVEL: assim o servidor nunca aplica "quase todos"
--- por falta de dinheiro (era isso que deixava torre recolocada com nível a menos).
-function Replayer.upgrade(tw, path, qty, maxWait, halt)
+-- qty > 1 é enviado NÍVEL POR NÍVEL e cada nível confirmado entra em tw.seq.
+-- Se a torre morrer no meio, espera ela ser recolocada e continua do nível em que parou.
+-- rebuild=true: usado pelo Auto Replace (não grava em tw.seq, só refaz os níveis).
+function Replayer.upgrade(tw, path, qty, maxWait, halt, rebuild)
   halt = halt or abort
   qty = math.max(1, math.floor(tonumber(qty) or 1))
   local spent, lastLog = 0, 0
   for lvl = 1, qty do
     local done, attempt = false, 0
     while not halt() and not Match.ended do
+      if not rebuild and (tw.dead or tw.replacing) then
+        if not Replayer.waitAlive(tw) then return false end
+      end
       local a = os.clock()
       if Replayer.upgradeOnce(tw, path, 1) then done = true; break end
       attempt += 1
@@ -2297,6 +2357,7 @@ function Replayer.upgrade(tw, path, qty, maxWait, halt)
       if spent > maxWait then return false end
     end
     if not done then return false end
+    if not rebuild then tw.seq[#tw.seq + 1] = path end
   end
   return true
 end
@@ -2314,13 +2375,13 @@ function Replayer.ability(tw, idx, args)
   end
   return false
 end
+-- espera a torre estar viva E sem reconstrução em andamento (sem limite de tempo)
 function Replayer.waitAlive(tw)
-  local t0 = os.clock()
-  while not abort() and os.clock() - t0 < 180 do
+  while not abort() and not Match.ended do
     if tw.sold then return false end
-    if tw.alive then return true end
-    if not tw.dead and not tw.replacing then return false end
-    if not AutoReplace.enabled and not Reg.kindOf(tw.name) then return false end
+    if tw.alive and not tw.dead and not tw.replacing then return true end
+    if not tw.dead and not tw.replacing and not tw.alive then return false end -- nunca foi colocada
+    if tw.dead and not tw.replacing and not AutoReplace.enabled and not Reg.kindOf(tw.name) then return false end
     task.wait(0.3)
   end
   return false
@@ -2349,7 +2410,8 @@ function Replayer.exec(ev)
     local n, x, y, z = tonumber(f[1]), tonumber(f[3]), tonumber(f[4]), tonumber(f[5])
     if not (n and f[2] and x and y and z) then log("PLACE inválido no macro, ignorado"); return end
     local dx, dz = Offsets.pos(ev.idx or 0)
-    local tw = { n = n, name = f[2], pos = Vector3.new(x + dx, y, z + dz), rot = tonumber(f[6]) or 0, ups = {}, alive = false }
+    local tw = { n = n, name = f[2], pos = Vector3.new(x + dx, y, z + dz), rot = tonumber(f[6]) or 0,
+      seq = {}, alive = false, deaths = 0 }
     Reg.add(tw)
     if Replayer.place(tw, CONFIG.PlaceMaxWait) then tw.alive = true
     elseif not abort() then Toast.show(Lang.t("placeFail") .. tw.name, 3) end
@@ -2358,6 +2420,12 @@ function Replayer.exec(ev)
   local n = tonumber(f[1])
   local tw = n and Reg.byNum[n]
   if not tw then log("evento " .. typ .. " ignorado: torre " .. tostring(n) .. " não existe no replay"); return end
+  -- vender uma torre que já morreu: não gasta dinheiro recolocando só para vender
+  if typ == "SELL" and tw.dead and not tw.replacing and not tw.sold then
+    tw.sold, tw.alive = true, false
+    log("torre " .. n .. " já estava morta — venda dispensada, reconstrução cancelada")
+    return
+  end
   if not Replayer.waitAlive(tw) then
     log("evento " .. typ .. " ignorado: torre " .. n .. " (" .. tostring(tw.name) .. ") não está viva")
     return
@@ -2369,8 +2437,11 @@ function Replayer.exec(ev)
   if typ == "UPGRADE" then
     local path, qty = tonumber(f[2]), tonumber(f[3])
     if path and qty then
-      if Replayer.upgrade(tw, path, qty, CONFIG.UpgradeMaxWait) then tw.ups[#tw.ups + 1] = { path, qty }
-      else log("upgrade da torre " .. n .. " desistido") end
+      if Replayer.upgrade(tw, path, qty, CONFIG.UpgradeMaxWait) then
+        log(string.format("torre %d (%s): níveis confirmados — %s", n, tostring(tw.name), lvText(tw)))
+      else
+        log("upgrade da torre " .. n .. " interrompido (" .. lvText(tw) .. ")")
+      end
     end
   elseif typ == "SELL" then
     Act.run(function() return Net.fire("SellTower", tw.id) end)
@@ -2395,13 +2466,14 @@ function Replayer.runGuarded(ev)
     done = true
   end)
   local t0 = os.clock()
+  local limit = tonumber(CONFIG.EventTimeout) or 0
   while not done do
     if abort() or Match.ended then
       pcall(task.cancel, th); freeIfDead()
       return false
     end
-    if os.clock() - t0 > CONFIG.EventTimeout then
-      log("evento travado por " .. CONFIG.EventTimeout .. "s (" .. tostring(ev.type) .. ") — cancelado, seguindo")
+    if limit > 0 and os.clock() - t0 > limit then
+      log("evento travado por " .. limit .. "s (" .. tostring(ev.type) .. ") — cancelado, seguindo")
       pcall(task.cancel, th); freeIfDead()
       return false
     end
@@ -2418,14 +2490,23 @@ function Replayer.runEvents(macro)
       waitEvent(Wave.bind, 0.5)
     end
     local off = Offsets.time(i)
+    local need = 0
     while not abort() and not Match.ended and Wave.current == ev.wave do
-      local need = ev.t * (ev.mult or 1) / math.max(Speed.mult or 1, 0.1) + off
+      need = ev.t * (ev.mult or 1) / math.max(Speed.mult or 1, 0.1) + off
       if os.clock() - Wave.startClock >= need then break end
       task.wait(0.05)
     end
     if abort() or Match.ended then return end
     task.wait(rand(CONFIG.JitterMin, CONFIG.JitterMax))
     if abort() or Match.ended then return end
+    if Wave.current == ev.wave then
+      local late = (os.clock() - Wave.startClock) - need
+      if late > 2 then
+        log(string.format("ATRASO: evento %d/%d (%s) %.1fs depois do previsto na wave %d", i, total, ev.type, late, ev.wave))
+      end
+    elseif Wave.current > ev.wave then
+      log(string.format("ATRASO: evento %d/%d (%s) é da wave %d mas já estamos na wave %d", i, total, ev.type, ev.wave, Wave.current))
+    end
     log(string.format("evento %d/%d: %s (wave %d)", i, total, ev.type, ev.wave))
     ev.idx = i
     Replayer.runGuarded(ev)
@@ -2440,23 +2521,41 @@ function AutoReplace.waitFor(tw)
   if k then return CONFIG.ReviveWait end
   return CONFIG.ReplaceDelay
 end
+-- Recoloca a torre e refaz CADA nível confirmado (tw.seq), um por vez.
+-- Se a torre morrer de novo no meio, para e reagenda; no fim loga o que conseguiu.
 function AutoReplace.job(tw, gen)
-  local function halt()
-    return UNLOADED or Match.ended or Reg.gen ~= gen or not tw.dead
+  local function base()
+    return UNLOADED or Match.ended or Reg.gen ~= gen or tw.sold
       or not (Recorder.active or (Replayer.active and not Replayer.stopFlag))
   end
-  if Replayer.place(tw, math.huge, halt) then
-    for _, u in ipairs(tw.ups) do
-      if halt() then break end
-      Replayer.upgrade(tw, u[1], u[2], math.huge, halt)
+  local d0 = tw.deaths or 0
+  local function haltPlace() return base() or not tw.dead end
+  local function haltUp() return base() or tw.dead or (tw.deaths or 0) ~= d0 end
+  if Replayer.place(tw, math.huge, haltPlace) then
+    if (tw.deaths or 0) == d0 then tw.dead, tw.alive = false, true end
+    local snap = {}
+    for i, p in ipairs(tw.seq) do snap[i] = p end
+    local got = { 0, 0 }
+    local stopped = false
+    for _, p in ipairs(snap) do
+      if haltUp() then stopped = true; break end
+      if Replayer.upgrade(tw, p, 1, math.huge, haltUp, true) then
+        if p == 1 or p == 2 then got[p] += 1 end
+      else
+        stopped = true
+        break
+      end
     end
-    if not halt() and tw.target and tw.id then
+    if not haltUp() and tw.target and tw.id then
       Act.run(function() return Net.fire("ChangeQueryType", tw.id, tw.target) end)
     end
-    tw.dead, tw.alive = false, true
-    log("torre " .. tw.n .. " recolocada")
+    log(string.format("torre %d (%s) recolocada: caminho 1 = %d/%d, caminho 2 = %d/%d%s",
+      tw.n, tostring(tw.name), got[1], seqCountIn(snap, 1), got[2], seqCountIn(snap, 2),
+      stopped and " (INTERROMPIDA — morreu de novo ou partida acabou)" or ""))
   end
   tw.replacing = false
+  -- morreu de novo durante a reconstrução: agenda outra
+  if tw.dead and not tw.sold and not base() then AutoReplace.schedule(tw) end
 end
 function AutoReplace.schedule(tw)
   local mark = tw.deadAt
@@ -2476,6 +2575,92 @@ end
 function AutoReplace.rescan()
   for _, tw in ipairs(Reg.order) do
     if tw.dead and not tw.replacing and not tw.sold then AutoReplace.schedule(tw) end
+  end
+end
+-- ============================================================
+--  NÍVEL MÁXIMO NA ÚLTIMA WAVE
+--  Quando chega a wave do "# Waves=" do macro (e os passos gravados acabaram), sobe cada torre:
+--  começa pelo caminho mais usado, depois o outro. Sem confirmação do servidor várias vezes
+--  seguidas = caminho no máximo (testa de novo de tempos em tempos, caso fosse só dinheiro).
+--  Pausa enquanto houver torre morta/sendo recolocada (o Auto Replace tem prioridade).
+-- ============================================================
+local MaxOut = {}
+function MaxOut.run(macro)
+  local MO = CONFIG.MaxOut
+  if not MO.Enabled then return end
+  local gen = Reg.gen
+  local function halt() return abort() or Match.ended or Reg.gen ~= gen end
+  local last = tonumber(macro.waves) or 0
+  for _, ev in ipairs(macro.events or {}) do
+    if ev.wave > last then last = ev.wave end
+  end
+  if last < 1 then return end
+  while not halt() and Wave.current < last do
+    Wave.sync()
+    waitEvent(Wave.bind, 1)
+  end
+  if halt() then return end
+  log("nível máximo: wave " .. last .. " alcançada — subindo as torres")
+  local state, summarized = {}, false
+  while not halt() do
+    local busy = false
+    for _, tw in ipairs(Reg.order) do
+      if not tw.sold and (tw.dead or tw.replacing) then busy = true; break end
+    end
+    if busy then
+      task.wait(1)
+    else
+      local progressed, allMax, any = false, true, false
+      for _, tw in ipairs(Reg.order) do
+        if halt() then break end
+        if tw.sold or not tw.alive or tw.dead or tw.replacing or not tw.id then continue end
+        any = true
+        local st = state[tw]
+        if not st then
+          st = { { fails = 0, retryAt = 0, maxed = false }, { fails = 0, retryAt = 0, maxed = false } }
+          state[tw] = st
+        end
+        while not halt() and not tw.dead and not tw.replacing do
+          local order = (seqCountIn(tw.seq, 2) > seqCountIn(tw.seq, 1)) and { 2, 1 } or { 1, 2 }
+          local did = false
+          for _, p in ipairs(order) do
+            local s = st[p]
+            if not s.maxed or os.clock() >= s.retryAt then
+              if Replayer.upgradeOnce(tw, p, 1) then
+                tw.seq[#tw.seq + 1] = p
+                s.fails, s.maxed = 0, false
+                did, progressed = true, true
+                break
+              end
+              s.fails += 1
+              if s.fails >= MO.FailsToMax then
+                if not s.maxed then
+                  log(string.format("nível máximo: torre %d (%s) caminho %d sem mais upgrades (%d níveis)",
+                    tw.n, tostring(tw.name), p, seqCountIn(tw.seq, p)))
+                end
+                s.maxed, s.retryAt = true, os.clock() + MO.RecheckEvery
+                s.fails = MO.FailsToMax - 1
+              end
+            end
+          end
+          if not did then break end
+        end
+        if not (st[1].maxed and st[2].maxed) then allMax = false end
+      end
+      if any and allMax then
+        if not summarized then
+          summarized = true
+          for _, tw in ipairs(Reg.order) do
+            if not tw.sold and tw.alive then
+              log(string.format("nível máximo: torre %d (%s) — %s", tw.n, tostring(tw.name), lvText(tw)))
+            end
+          end
+        end
+      else
+        summarized = false
+      end
+      if not progressed then task.wait(1) end
+    end
   end
 end
 -- ============================================================
@@ -2522,10 +2707,13 @@ function Replayer.matchRun(macro)
   Reg.reset()
   Replayer.warned = {}
   Replayer.autoOn = nil
-  if macro.autoAll then
-    Replayer.autoOn = setmetatable({}, { __index = function() return true end })
-  elseif type(macro.autoOn) == "table" and next(macro.autoOn) then
-    Replayer.autoOn = macro.autoOn
+  -- com a linha "# AutoSkip=" (inclusive NONE) o macro manda; sem ela valem os eventos AUTOSKIP
+  if macro.autoStr then
+    if macro.autoAll then
+      Replayer.autoOn = setmetatable({}, { __index = function() return true end })
+    else
+      Replayer.autoOn = macro.autoOn or {}
+    end
   end
   Match.assumed = false
   local okO, errO = pcall(Offsets.begin, macro)
@@ -2577,19 +2765,19 @@ function Replayer.matchRun(macro)
       end
       if Speed.mode ~= "OFF" then task.spawn(Speed.setMode, Speed.mode) end
       Replayer.skipOn = false
+      -- a wave 0 (contagem de 15s) começa quando o estado vira Running: eventos da wave 0 rodam já
+      if Wave.current < 0 then Wave.set(0, Match.runningAt) end
       if Replayer.autoOn then startAutoSkipEnforcer(Replayer.autoOn) end
-      local t2 = os.clock()
-      while not abort() and Wave.current < 0 and os.clock() - t2 < 30 do Wave.sync(); task.wait(0.3) end
-      if Wave.current < 0 then Wave.set(0) end
       while not abort() and not Match.ended and Wave.current < macro.startWave do Wave.sync(); task.wait(0.3) end
       if abort() then return end
-      Webhook.begin(macro)
+      Webhook.markStart()
       Replayer.runEvents(macro)
       if abort() then
         log("replay interrompido (stop/descarregado) antes do fim dos eventos")
         return
       end
       log("todos os eventos executados, aguardando o fim da partida")
+      task.spawn(MaxOut.run, macro)
       while not abort() and not Match.ended do task.wait(0.5) end
     end
   end
@@ -2657,6 +2845,9 @@ function Replayer.prepare(name)
     Toast.show(Lang.t("legacy"), 4)
     Cfg.set("replay_on", "off")
     return nil
+  end
+  if macro.clamped then
+    log(macro.clamped .. " evento(s) da wave 0 com tempo inválido no macro (gravação antiga) — ajustados para 13.5s")
   end
   if macroUsesSkip(macro) and not Vip.owns() then
     Toast.show(Lang.t("needVip"), 7)
