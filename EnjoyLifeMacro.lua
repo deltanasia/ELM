@@ -3542,7 +3542,7 @@ do
     end
   end)
 end
--- [FIX11] RightCtrl que sempre volta + botão de emergência
+-- [FIX11] RightCtrl que sempre volta + botão "L" arrastável
 do
   local UIS = game:GetService("UserInputService")
   local RS = game:GetService("RunService")
@@ -3586,22 +3586,42 @@ do
       end)
     end))
 
-    -- botão de emergência
+    -- botão "L" arrastável
     local okp, pai = pcall(function() return (gethui and gethui()) or game:GetService("CoreGui") end)
     if not okp or not pai then pai = LocalPlayer:FindFirstChildOfClass("PlayerGui") end
+
     local sg = Instance.new("ScreenGui")
     sg.Name = tostring(math.random(100000000, 900000000))
     sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
     sg.DisplayOrder = 999999
+
+    local TAM = 26
+    local function viewport()
+      local cam = workspace.CurrentCamera
+      return cam and cam.ViewportSize or Vector2.new(1280, 720)
+    end
+    local function limitar(x, y)
+      local vp = viewport()
+      return math.clamp(x, 0, math.max(0, vp.X - TAM)), math.clamp(y, 0, math.max(0, vp.Y - TAM))
+    end
+
+    -- posição salva ("x,y") ou meio da esquerda
+    local px, py = 6, viewport().Y / 2
+    local sx, sy = tostring(Cfg.get("lbtn", "")):match("^(%-?%d+),(%-?%d+)$")
+    if sx then px, py = tonumber(sx), tonumber(sy) end
+    px, py = limitar(px, py)
+
     local b = Instance.new("TextButton")
-    b.Size = UDim2.fromOffset(26, 26)
-    b.Position = UDim2.new(0, 6, 0.5, 0)
+    b.Size = UDim2.fromOffset(TAM, TAM)
+    b.Position = UDim2.fromOffset(px, py)
     b.BackgroundColor3 = Color3.new(0, 0, 0)
     b.BackgroundTransparency = 0.25
     b.TextColor3 = Color3.new(1, 1, 1)
     b.Font = Enum.Font.GothamBold
     b.TextSize = 14
     b.Text = "L"
+    b.AutoButtonColor = false
     b.Visible = false
     b.Parent = sg
     local uc = Instance.new("UICorner")
@@ -3610,12 +3630,44 @@ do
     sg.Parent = pai
     est.gui = sg
 
-    b.MouseButton1Click:Connect(function()
-      if Gui.minimized then toggleMinimize() end
-    end)
+    local arrastando, moveu = false, false
+    local iniMouse, iniPos
+
+    table.insert(est.conns, b.InputBegan:Connect(function(input)
+      if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        arrastando, moveu = true, false
+        iniMouse = Vector2.new(input.Position.X, input.Position.Y)
+        iniPos = Vector2.new(b.Position.X.Offset, b.Position.Y.Offset)
+      end
+    end))
+
+    table.insert(est.conns, UIS.InputChanged:Connect(function(input)
+      if not arrastando then return end
+      if input.UserInputType ~= Enum.UserInputType.MouseMovement
+        and input.UserInputType ~= Enum.UserInputType.Touch then return end
+      local d = Vector2.new(input.Position.X, input.Position.Y) - iniMouse
+      if not moveu and d.Magnitude < 4 then return end -- tolerância: clique não vira arrasto
+      moveu = true
+      local x, y = limitar(iniPos.X + d.X, iniPos.Y + d.Y)
+      b.Position = UDim2.fromOffset(x, y)
+    end))
+
+    table.insert(est.conns, UIS.InputEnded:Connect(function(input)
+      if not arrastando then return end
+      if input.UserInputType ~= Enum.UserInputType.MouseButton1
+        and input.UserInputType ~= Enum.UserInputType.Touch then return end
+      arrastando = false
+      if moveu then
+        Cfg.set("lbtn", math.floor(b.Position.X.Offset) .. "," .. math.floor(b.Position.Y.Offset))
+      elseif Gui.minimized then
+        toggleMinimize() -- clique sem mover: reabre a janela
+      end
+    end))
+
     task.spawn(function()
       while G.LGM_RC == est do
-        b.Visible = Gui.minimized and true or false
+        b.Visible = (Gui.minimized or arrastando) and true or false
         task.wait(0.25)
       end
     end)
