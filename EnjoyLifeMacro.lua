@@ -691,7 +691,12 @@ function Wave.poll()
 end
 Match.state, Match.map, Match.mode, Match.lives, Match.vote = nil, nil, nil, nil, nil
 Match.ended, Match.endData = false, nil
-function Match.voting() return shown(pgFind("Interface.MapVotingScreen")) end
+-- [CORRIGIDO] confere também os ancestrais (ScreenGui.Enabled, Frame.Visible)
+function Match.voting()
+  local g = pgFind("Interface.MapVotingScreen")
+  if not g then return false end
+  return isVisible(g)
+end
 function Match.optionNames(st)
   local out = {}
   local o = type(st) == "table" and st.Options
@@ -1523,17 +1528,28 @@ function AutoReplace.rescan()
   end
 end
 -- Seleção de mapa (fase de votação)
+-- [CORRIGIDO] logs, nome exato do servidor e aviso quando um remote falha
 function Match.chooseMap(target)
+  local function vf(name, ...)
+    local ok = Net.fire(name, ...)
+    if not ok then log("remote falhou: " .. name) end
+    return ok
+  end
   if not target or target == "" or target == "N/A" then
-    Net.fire("MapVoteReady")
+    vf("MapVoteReady")
     return
   end
   local me = LocalPlayer.Name
+  -- usa o nome exato oferecido pelo servidor (ignora maiúsculas/minúsculas)
+  for _, nm in ipairs(Match.optionNames(Match.vote)) do
+    if nm:lower() == target:lower() then target = nm; break end
+  end
+  log("votando mapa: " .. target .. " | estado: " .. dump(Match.vote))
   local function overridden()
     local v = Match.vote
     return v and type(v.PlayerNameToHasOverridenMap) == "table" and v.PlayerNameToHasOverridenMap[me] == true
   end
-  Net.fire("MapOverride", target)
+  vf("MapOverride", target)
   local t0 = os.clock()
   while os.clock() - t0 < 4 and not abort() do
     if overridden() then break end
@@ -1547,25 +1563,38 @@ function Match.chooseMap(target)
       for _, nm in ipairs(Match.optionNames(Match.vote)) do if nm == target then has = true end end
       if has or (Match.vote.MapChangesRemaining or 0) <= 0 then break end
       local before = Match.vote
-      Net.fire("MapChangeVoteCast", true)
+      vf("MapChangeVoteCast", true)
       local w = os.clock()
       while os.clock() - w < 3 and Match.vote == before and not abort() do task.wait(0.15) end
     end
   end
-  Net.fire("MapVoteCast", target)
+  vf("MapVoteCast", target)
   task.wait(0.6)
-  Net.fire("MapVoteReady")
+  vf("MapVoteReady")
 end
+-- [CORRIGIDO] espera a votação de verdade; tenta às cegas se nenhum sinal chegar
 function Replayer.matchRun(macro)
   Reg.reset()
   Replayer.warned = {}
   if not Match.ended then
-    local t0 = os.clock()
-    while not abort() and os.clock() - t0 < 10 and Match.state == nil and Wave.current < 0
-      and not Match.vote and not Match.voting() do task.wait(0.3) end
-    if Match.state ~= "Running" and Wave.current < 0 and (Match.vote or Match.voting()) then
-      Match.chooseMap(macro.map)
+    local function running() return Match.state == "Running" or Wave.current >= 1 end
+    -- fase de votação: espera até 45s; não sai só porque Match.state deixou de ser nil
+    local t0, blind = os.clock(), false
+    while not abort() and not Match.ended and not running() and os.clock() - t0 < 45 do
+      if Match.vote or Match.voting() then
+        log("votação detectada")
+        Match.chooseMap(macro.map)
+        break
+      end
+      -- 12s sem sinal: evento perdido ou GUI com outro nome -> tenta às cegas uma vez
+      if not blind and os.clock() - t0 > 12 then
+        blind = true
+        log("sem sinal da votação, tentando às cegas")
+        Match.chooseMap(macro.map)
+      end
+      task.wait(0.25)
     end
+    if abort() then return end
     t0 = os.clock()
     while not abort() and not Match.ended and os.clock() - t0 < 180
       and not (Match.state == "Running" or Wave.current >= 0) do task.wait(0.3) end
