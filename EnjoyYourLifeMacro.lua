@@ -24,7 +24,7 @@ local UNLOADED = false
 local CONNECTIONS, GUIS = {}, {}
 local unload
 local function track(c) CONNECTIONS[#CONNECTIONS + 1] = c; return c end
--- [FURTIVO] logs só aparecem com DEBUG = true (o jogo pode ler o console via LogService)
+-- logs só aparecem com DEBUG = true (o jogo pode ler o console via LogService)
 local DEBUG = true
 local function log(...) if DEBUG then print("[EYL]", ...) end end
 local function wlog(...) if DEBUG then warn("[EYL]", ...) end end
@@ -116,7 +116,7 @@ local function waitEvent(bind, maxT, pred)
   gate:Destroy()
   return hit
 end
--- [FURTIVO] nome aleatório e parent escondido (gethui -> CoreGui -> PlayerGui)
+-- nome aleatório e parent escondido (gethui -> CoreGui -> PlayerGui)
 local function randName()
   local chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
   local t = {}
@@ -172,6 +172,7 @@ local CONFIG = {
   SpeedRetryDelay = 6,
   VipGamepassId = 655796534,
   MaxPlayHours = 6,            -- 0 = sem limite; passou disso, o replay para no lobby
+  PassMaxAge = 1800,           -- o nível do passe lido no lobby vale por tantos segundos; depois vira N/A
   Offsets = {
     Enabled = true,
     Max = 0.02,                -- cada offset fica em [-Max, +Max]
@@ -181,6 +182,15 @@ local CONFIG = {
     Position = true,           -- offset de posição (studs, X e Z) no PLACE
     File = "TDXMacros/offsets.txt",
   },
+  -- resgate automático do passe de batalha (só no lobby; liga/desliga pelo toggle da janela)
+  AutoClaim = {
+    Rewards = true,            -- recompensas dos tiers já completos
+    Missions = true,           -- missões do passe concluídas
+    PassId = "",               -- "" = detecta sozinho (ex.: "XMAS26" para forçar)
+    StartDelay = 8,            -- espera ao entrar no lobby
+    Interval = 20,             -- segundos entre varreduras
+    Jitter = 5,                -- + 0..Jitter aleatório
+  },
   IgnoredFiles = { "config.txt", "webhook.txt", "proxy.txt", "lang.txt", "offsets.txt" },
   SpeedOptions = { "0.5x", "OFF", "1.5x" },
   GuiW = 400,
@@ -188,15 +198,6 @@ local CONFIG = {
   LButtonSize = 56,            -- tamanho (px) do botão "L" que reabre a janela minimizada
   -- Modo Leve: quantos objetos novos processa por frame (menor = mais suave, mais lento)
   FastBatch = 120,
-  -- movimento aleatório durante o replay
-  MoveHoldMin = 0.4,           -- segura cada direção entre MoveHoldMin e MoveHoldMax (s)
-  MoveHoldMax = 1.5,
-  MoveIdleMax = 0.25,          -- pausa máxima entre uma direção e a próxima (s)
-  MoveRadius = 18,             -- se passar disso (studs) do ponto inicial, volta
-  MoveInLobby = false,         -- true = também anda no lobby
-  MoveMouse = true,            -- mexe o cursor do mouse junto
-  MouseMargin = 60,            -- o cursor nunca chega a menos disso (px) da borda da janela
-  MousePauseMax = 1.5,         -- pausa máxima entre um movimento do mouse e outro (s)
   -- ============================================================
   --  EMBED DO DISCORD (mude aqui; não precisa mexer no módulo Webhook)
   --  Os textos dos campos (ex.: "Nível da Conta Atual") ficam em STRINGS (chaves wh*)
@@ -247,7 +248,7 @@ local Cfg, Lang, Store, Detector, Toast = {}, { code = "pt" }, {}, {}, {}
 local Net, Wave, Match, Reg, Act = {}, { current = -1, startClock = os.clock(), lastWSC = 0 }, {}, {}, {}
 local Fast, AutoSkip, Loadout, Vip = {}, {}, {}, {}
 local Speed = { mode = "OFF", mult = 1, tries = 0, lastTry = 0 }
-local AutoReplace, Webhook, Lobby, Recorder, Replayer, Human = {}, {}, {}, {}, {}, {}
+local AutoReplace, Webhook, Lobby, Recorder, Replayer, Claim = {}, {}, {}, {}, {}, {}
 local Levels, Session = {}, {}
 local Cash = { lastScan = -math.huge, seq = 0, mark = 0 }
 local Gui = { refs = {}, macros = {}, rows = {}, minimized = false, macrosOpen = false, userMoved = false, selected = nil }
@@ -292,7 +293,7 @@ local STRINGS = {
     title = "EYL " .. CONFIG.Version,
     statusIdle = "PARADO", statusRec = "GRAVANDO", statusReplay = "REPLAY",
     wave = "Wave", speedTitle = "VELOCIDADE",
-    fastMode = "Modo Leve", autoReplace = "Auto Replace",
+    fastMode = "Modo Leve", autoReplace = "Auto Replace", autoClaim = "Auto Claim",
     webhookTitle = "WEBHOOK", save = "SALVAR",
     rec = "●  GRAVAR  (F7)", stop = "■  PARAR  (F8)",
     macrosTitle = "MACROS",
@@ -324,6 +325,14 @@ local STRINGS = {
     overrideFail = "MapOverride recusado — usando re-roll",
     replayError = "Replay parou por erros repetidos (veja o console)",
     maxPlay = "Limite de %sh atingido — replay parado",
+    claimOff = "Auto Claim: desligado",
+    claimMatch = "Auto Claim: só no lobby",
+    claimWait = "Auto Claim: aguardando...",
+    claimNoGui = "Auto Claim: abra o Passe de Batalha uma vez",
+    claimNoTier = "Auto Claim: tier do passe não lido",
+    claimNoPass = "Auto Claim: passe não identificado",
+    claimOk = "Auto Claim: tier %s · %d recompensas · %d missões",
+    claimHintQ = "abra a aba MISSÕES",
     whWin = "Vitória", whLose = "Derrota", whEnd = "Fim da partida",
     whOverview = "Visão Geral",
     whStatus = "Status", whMode = "Modo", whMap = "Mapa",
@@ -341,7 +350,7 @@ local STRINGS = {
     title = "EYL " .. CONFIG.Version,
     statusIdle = "IDLE", statusRec = "RECORDING", statusReplay = "REPLAY",
     wave = "Wave", speedTitle = "SPEED",
-    fastMode = "Fast Mode", autoReplace = "Auto Replace",
+    fastMode = "Fast Mode", autoReplace = "Auto Replace", autoClaim = "Auto Claim",
     webhookTitle = "WEBHOOK", save = "SAVE",
     rec = "●  RECORD  (F7)", stop = "■  STOP  (F8)",
     macrosTitle = "MACROS",
@@ -373,6 +382,14 @@ local STRINGS = {
     overrideFail = "MapOverride refused — using re-roll",
     replayError = "Replay stopped after repeated errors (see console)",
     maxPlay = "%sh limit reached — replay stopped",
+    claimOff = "Auto Claim: off",
+    claimMatch = "Auto Claim: lobby only",
+    claimWait = "Auto Claim: waiting...",
+    claimNoGui = "Auto Claim: open the Battle Pass once",
+    claimNoTier = "Auto Claim: pass tier not read",
+    claimNoPass = "Auto Claim: pass not identified",
+    claimOk = "Auto Claim: tier %s · %d rewards · %d missions",
+    claimHintQ = "open the QUESTS tab",
     whWin = "Victory", whLose = "Defeat", whEnd = "Match End",
     whOverview = "Tower Overview",
     whStatus = "Status", whMode = "Mode", whMap = "Map",
@@ -944,7 +961,7 @@ function Match.startEndWatch()
       local ok, r = pcall(Match.endedByGui)
       if ok and r then hits += 1 else hits = 0 end
       if hits >= 2 then
-        Match.ended, Match.endAt = true, os.clock()
+        Match.ended = true
         log("fim de partida detectado pela GUI")
       end
     end
@@ -1043,7 +1060,7 @@ function Net.setupMatch()
     Match.state = st
     log("estado do jogo:", tostring(st))
     if st == "EndScreen" then
-      Match.ended, Match.endAt = true, os.clock()
+      Match.ended = true
       Match.endData = type(data) == "table" and data or nil
       if Match.endData then log("macro flag:", dump(Match.endData.PlayerNameToMacroFlaggedMap)) end
     end
@@ -1164,7 +1181,7 @@ function Cash.read(noScan)
       end
       return nil
     end
-    Cash.getter, Cash.label, Cash.last = fn, label, nil
+    Cash.getter, Cash.last = fn, nil
     log("dinheiro: fonte = " .. label)
     if sig then
       Cash.conn = track(sig:Connect(Cash.onChange))
@@ -1230,7 +1247,6 @@ function Speed.setMode(mode, keepTries)
       task.wait(0.1)
     end
   end
-  Speed.applied = ok
   Speed.busy = false
   Gui.refresh(true)
   return ok
@@ -1291,7 +1307,9 @@ function Levels.readAccount()
   if not (o and o:IsA("TextLabel")) then return nil end
   return validLevel(tonumber(o.Text:match("^%s*(%d+)%s*$")))
 end
--- só aceita leitura coerente: XP "a/b", "próximo" = atual + 1
+-- Tier do passe EM ANDAMENTO (o número em LevelInfo.Current). Só aceita leitura coerente:
+--  · XP "a/b" válido, "próximo" = atual + 1
+--  · nenhum tier já resgatado (check visível) acima do atual
 function Levels.readPass()
   local base = pgFind("GUI.BattlePass.BattlePassDetails.LevelInfo")
   if not base then return nil end
@@ -1308,6 +1326,15 @@ function Levels.readPass()
   a, b = tonumber(a), tonumber(b)
   local nn = tonumber(tostring(nxt or ""):match("^%s*(%d+)%s*$"))
   local ok = lv and a and b and b > 0 and a <= b and (not nn or nn == lv + 1)
+  if ok then
+    local sf = pgFind("GUI.BattlePass.BattlePassDetails.tiers.ScrollingFrame")
+    if sf then
+      for _, f in ipairs(sf:GetChildren()) do
+        local n, ck = tonumber(f.Name), f:FindFirstChild("check")
+        if n and ck and ck.Visible and n > lv then ok = false; break end
+      end
+    end
+  end
   local raw = tostring(cur) .. "|" .. tostring(nxt) .. "|" .. tostring(xp)
   if raw ~= Levels.lastRaw then
     Levels.lastRaw = raw
@@ -1318,10 +1345,6 @@ function Levels.readPass()
 end
 function Levels.update()
   if IN_LOBBY then
-    if not Levels.purged then
-      Levels.purged = true
-      Cfg.set("bp_level", "") -- descarta valor velho de versões anteriores
-    end
     local acc, bp = Levels.readAccount(), Levels.readPass()
     if acc and tostring(acc) ~= Cfg.get("acc_level", "") then
       Cfg.set("acc_level", acc)
@@ -1332,16 +1355,22 @@ function Levels.update()
         Levels.cand, Levels.candAt = bp, os.clock()
       elseif os.clock() - Levels.candAt >= 3 then -- mesmo valor por 3s
         Levels.passReady = true
-        if tostring(bp) ~= Cfg.get("bp_level", "") then
-          Cfg.set("bp_level", bp)
-          log("nível do passe: " .. bp)
+        local changed = tostring(bp) ~= Cfg.get("bp_lv", "")
+        if changed or os.clock() - (Levels.stampAt or -math.huge) > 120 then
+          Levels.stampAt = os.clock()
+          Cfg.set("bp_lv", bp)
+          Cfg.set("bp_at", os.time()) -- carimbo: leitura velha não vai para o webhook
+          if changed then log("nível do passe: " .. bp) end
         end
       end
     else
       Levels.cand = nil
     end
   end
-  return validLevel(tonumber(Cfg.get("acc_level", ""))), validLevel(tonumber(Cfg.get("bp_level", "")))
+  local at = tonumber(Cfg.get("bp_at", ""))
+  local fresh = at and (os.time() - at) <= CONFIG.PassMaxAge
+  return validLevel(tonumber(Cfg.get("acc_level", ""))),
+    fresh and validLevel(tonumber(Cfg.get("bp_lv", ""))) or nil
 end
 function Session.get()
   return tonumber(Cfg.get("sess_gold", "0")) or 0, tonumber(Cfg.get("sess_crystals", "0")) or 0
@@ -1356,10 +1385,162 @@ function Session.add(gold, crystals)
   Cfg.set("sess_crystals", c + (tonumber(crystals) or 0))
 end
 -- ============================================================
+--  AUTO CLAIM — recompensas e missões do passe de batalha (só no lobby)
+--  Recompensa: ClientRequestTierClaim:InvokeServer(idDoPasse, tier) -> true
+--  Missão:     ClientClaimBattlePassQuestRequest:FireServer(idDaMissão)
+--  Precisa que a GUI do passe tenha sido aberta uma vez (e a aba MISSÕES, para as missões).
+-- ============================================================
+local AC = CONFIG.AutoClaim
+Claim.enabled, Claim.busy = false, false
+Claim.rewards, Claim.missions = 0, 0
+Claim.tierTry, Claim.questTry = {}, {}
+Claim.status, Claim.hint = { "claimWait", n = 1 }, nil
+Claim.scanAt = -math.huge
+local function claimGap() return 1.2 + math.random() end
+local function claimHalt() return UNLOADED or not Claim.enabled end
+local function digits(s) return tostring(s or ""):match("%d+") end
+function Claim.setStatus(key, ...) Claim.status = table.pack(key, ...) end
+function Claim.idleStatus()
+  if not IN_LOBBY then Claim.setStatus("claimMatch")
+  elseif not Claim.enabled then Claim.setStatus("claimOff")
+  else Claim.setStatus("claimWait") end
+end
+function Claim.statusText()
+  local s = Claim.status
+  local txt = string.format(Lang.t(s[1]), table.unpack(s, 2, s.n))
+  if Claim.hint and IN_LOBBY and Claim.enabled then txt = txt .. " · " .. Lang.t(Claim.hint) end
+  return txt
+end
+-- tabela de configuração dos passes (chaves como XMAS26, cada uma com Tiers/EndUnix)
+function Claim.passTable()
+  if Claim.passes then return Claim.passes end
+  if not getgc or os.clock() - Claim.scanAt < 120 then return nil end
+  Claim.scanAt = os.clock()
+  local ok, res = pcall(function()
+    local seen = 0
+    for _, t in ipairs(getgc(true)) do
+      seen += 1
+      if seen % 5000 == 0 then task.wait(); if UNLOADED then return nil end end
+      if type(t) == "table" then
+        local n, hit = 0, 0
+        for k, v in next, t do
+          n += 1
+          if n > 40 then break end
+          if type(k) == "string" and type(v) == "table"
+            and rawget(v, "Tiers") ~= nil and rawget(v, "EndUnix") ~= nil then
+            hit += 1
+          end
+        end
+        if hit >= 3 then return t end
+      end
+    end
+  end)
+  Claim.passes = ok and res or nil
+  return Claim.passes
+end
+-- 1) ícones dos 4 primeiros tiers da GUI vs. Tiers[i].Image  2) único passe não expirado
+function Claim.detectPass(sf)
+  if AC.PassId ~= "" then return AC.PassId end
+  local passes = Claim.passTable()
+  if not passes then return nil end
+  local now = os.time()
+  local best, bestScore, active, activeId = nil, 0, 0, nil
+  for id, p in next, passes do
+    if type(id) == "string" and type(p) == "table" and type(p.Tiers) == "table" then
+      local score = 0
+      for i = 1, 4 do
+        local f = sf:FindFirstChild(tostring(i))
+        local ic = f and f:FindFirstChild("Icon")
+        local t = p.Tiers[i]
+        local a = ic and digits(ic.Image)
+        if a and type(t) == "table" and a == digits(t.Image) then score += 1 end
+      end
+      if score > bestScore then best, bestScore = id, score end
+      if type(p.EndUnix) == "number" and p.EndUnix > now and (tonumber(p.StartUnix) or 0) <= now then
+        active += 1
+        activeId = id
+      end
+    end
+  end
+  if bestScore >= 3 then return best end
+  if active == 1 then return activeId end
+  return nil
+end
+-- tiers 1..cur-1 com o "check" escondido = completos e ainda não resgatados
+function Claim.doRewards(cur, sf)
+  local todo = {}
+  for tier = 1, cur - 1 do
+    local f = sf:FindFirstChild(tostring(tier))
+    local chk = f and f:FindFirstChild("check")
+    if chk and not chk.Visible and (Claim.tierTry[tier] or 0) < 2 then todo[#todo + 1] = tier end
+  end
+  if #todo == 0 then return true end
+  local id = Claim.passId or Claim.detectPass(sf)
+  if not id then Claim.setStatus("claimNoPass"); return false end
+  Claim.passId = id
+  for _, tier in ipairs(todo) do
+    if claimHalt() then return true end
+    Claim.tierTry[tier] = (Claim.tierTry[tier] or 0) + 1
+    local ok, res = Net.invoke("ClientRequestTierClaim", id, tier)
+    log("claim recompensa", id, tier, tostring(ok and res))
+    if ok and res == true then
+      Claim.tierTry[tier] = 99
+      Claim.rewards += 1
+    end
+    task.wait(claimGap())
+  end
+  return true
+end
+-- missão concluída = botão "claim" visível (o QuestId fica num atributo)
+function Claim.doMissions()
+  local fr = pgFind("GUI.BattlePass.BattlePassDetails.Quests.Frame")
+  local seen = 0
+  if fr then
+    for _, c in ipairs(fr:GetChildren()) do
+      if claimHalt() then return end
+      local btn = c:FindFirstChild("claim")
+      local qid = btn and btn:GetAttribute("QuestId")
+      if qid then
+        seen += 1
+        if btn.Visible then
+          local t = Claim.questTry[qid]
+          if not t or (t.n < 3 and os.clock() - t.at > 20) then
+            Claim.questTry[qid] = { n = (t and t.n or 0) + 1, at = os.clock() }
+            if Net.fire("ClientClaimBattlePassQuestRequest", qid) and not t then Claim.missions += 1 end
+            log("claim missão", qid)
+            task.wait(claimGap())
+          end
+        else
+          Claim.questTry[qid] = nil
+        end
+      end
+    end
+  end
+  Claim.hint = (seen == 0) and "claimHintQ" or nil
+end
+function Claim.scan()
+  if not pgFind("GUI.BattlePass.BattlePassDetails") then Claim.setStatus("claimNoGui"); return end
+  local cur = Levels.readPass()
+  local sf = pgFind("GUI.BattlePass.BattlePassDetails.tiers.ScrollingFrame")
+  if not (cur and sf) then Claim.setStatus("claimNoTier"); return end
+  Claim.setStatus("claimOk", cur, Claim.rewards, Claim.missions)
+  if AC.Rewards and not Claim.doRewards(cur, sf) then return end
+  if AC.Missions then Claim.doMissions() end
+  Claim.setStatus("claimOk", cur, Claim.rewards, Claim.missions)
+end
+function Claim.tick()
+  if not IN_LOBBY or Claim.busy then return end
+  if not Claim.enabled then Claim.setStatus("claimOff"); return end
+  Claim.busy = true
+  local ok, err = pcall(Claim.scan)
+  Claim.busy = false
+  if not ok then wlog("claim: " .. tostring(err)) end
+end
+-- ============================================================
 --  WEBHOOK — o visual do embed se muda em CONFIG.Embed (topo do arquivo)
 --  Textos PT/EN = STRINGS.pt / STRINGS.en (chaves wh*)
 -- ============================================================
-Webhook.matchActive, Webhook.resultSent, Webhook.startedAt = false, false, 0
+Webhook.resultSent, Webhook.startedAt = false, 0
 function Webhook.load() Webhook.url = trim(Cfg.get("webhook", "")) end
 function Webhook.getUrl() return Webhook.url or "" end
 function Webhook.setUrl(url) Webhook.url = trim(url or ""); Cfg.set("webhook", Webhook.url) end
@@ -1430,7 +1611,7 @@ local function whOverview(macro, accLevel, bpLevel)
   }, "\n")
 end
 function Webhook.begin(macro)
-  Webhook.matchActive, Webhook.resultSent, Webhook.startedAt = true, false, os.clock()
+  Webhook.resultSent, Webhook.startedAt = false, os.clock()
   local L = Lang.t
   local okL, accLevel, bpLevel = pcall(Levels.update)
   if not okL then accLevel, bpLevel = nil, nil end
@@ -1449,13 +1630,6 @@ function Webhook.finish(macro, result, sure)
   Match.fillFromGui()
   local L, me, uid = Lang.t, LocalPlayer.Name, LocalPlayer.UserId
   local d = Match.endData
-  if DEBUG then
-    if type(d) == "table" then
-      for k, v in pairs(d) do log("endData." .. tostring(k) .. " = " .. dump(v)) end
-    else
-      log("endData ausente (recompensas só pela GUI)")
-    end
-  end
   local function mine(m)
     if type(m) ~= "table" then return nil end
     local x = m[me]
@@ -1510,7 +1684,6 @@ function Webhook.finish(macro, result, sure)
   addField(fields, "result", L("whResult"), resultLine)
   addField(fields, "time", L("whTime"), timeTxt)
   Webhook.post(buildEmbed(resultTxt, color, fields))
-  Webhook.matchActive = false
 end
 -- ============================================================
 --  LOBBY
@@ -1667,15 +1840,8 @@ function Recorder.add(typ, data)
   Recorder.events[#Recorder.events + 1] = ev
   return ev
 end
-Recorder.handlers.PlaceTower = function(stamp, name, pos, rot)
+Recorder.handlers.PlaceTower = function(_, name, pos, rot)
   if type(name) ~= "string" or typeof(pos) ~= "Vector3" then return end
-  if (Recorder.stampLogs or 0) < 3 then
-    Recorder.stampLogs = (Recorder.stampLogs or 0) + 1
-    -- sem ':' aqui: estamos dentro do hook de __namecall
-    local okT, srv = pcall(function() return Workspace.GetServerTimeNow(Workspace) end)
-    log(string.format("PlaceTower arg1 = %s (%s) | os.time=%d | os.clock=%.1f | servidor=%s",
-      tostring(stamp), typeof(stamp), os.time(), os.clock(), okT and string.format("%.1f", srv) or "?"))
-  end
   local n = Reg.nextNum
   Reg.nextNum = n + 1
   local ev = Recorder.add("PLACE", string.format("%d,%s,%.4f,%.4f,%.4f,%s,%s", n, name, pos.X, pos.Y, pos.Z, tostring(rot or 0), fmtMult()))
@@ -1755,7 +1921,6 @@ end
 Recorder.handlers.RequestUpdateSetting = function(key, val)
   if key ~= "AutoSkip" then return end
   local on = (val == true)
-  if Recorder.skipFirst == nil then Recorder.skipFirst = on end
   Recorder.skipOn = on
   Recorder.add("AUTOSKIP", string.format("%d,%s", on and 1 or 0, fmtMult()))
   log(on and "AutoSkip ligado (gravado)" or "AutoSkip desligado (gravado)")
@@ -1829,14 +1994,13 @@ function Recorder.start()
   if Replayer.active then Replayer.stop() end
   Reg.reset()
   Recorder.events, Recorder.upQ, Recorder.unknown, Recorder.confirmed = {}, {}, 0, 0
-  Recorder.skipFirst, Recorder.skipOn, Recorder.skipWaves = nil, false, {}
+  Recorder.skipOn, Recorder.skipWaves = false, {}
   Recorder.startWave = math.max(Wave.current, 0)
   Net.pendQ = {}
   Recorder.active = true
   G.TDX_SPY.active = true
   -- a gravação sempre começa com o AutoSkip desligado
   AutoSkip.set(false)
-  Recorder.skipFirst = true
   Toast.show(Lang.t("recStarted"), 2.5)
   Gui.refresh(true)
 end
@@ -1844,19 +2008,13 @@ function Recorder.stop()
   if not Recorder.active then return end
   Recorder.active = false
   if G.TDX_SPY then G.TDX_SPY.active = false end
-  local firstAuto
-  for i, ev in ipairs(Recorder.events) do
-    if ev.type == "AUTOSKIP" then firstAuto = i; break end
-  end
   local events, towers, seen = {}, {}, {}
-  for i, ev in ipairs(Recorder.events) do
+  for _, ev in ipairs(Recorder.events) do
     local keep = true
     if ev.type == "PLACE" then
       local tw = Reg.byNum[ev.n]
       if not tw or not tw.id then keep = false end
     elseif ev.type == "UPGRADE" and Recorder.confirmed > 0 and not ev.ok then
-      keep = false
-    elseif ev.type == "SKIP" and Recorder.skipFirst == false and (not firstAuto or i < firstAuto) then
       keep = false
     end
     if keep then
@@ -1873,9 +2031,6 @@ function Recorder.stop()
     Gui.refresh(true)
     return
   end
-  if Recorder.skipFirst == false then
-    table.insert(events, 1, { wave = Recorder.startWave, t = 0, type = "AUTOSKIP", data = "1," .. fmtMult() })
-  end
   Match.fillFromGui()
   local mode = Match.mode or "N/A"
   mode = Detector.normalizeMode(mode) or mode
@@ -1889,19 +2044,14 @@ function Recorder.stop()
   Gui.refreshMacros()
 end
 -- ============================================================
---  REPLAYER
--- ============================================================
--- ============================================================
 --  PLACE STAMP · LIMITE DE JOGO · OFFSETS
 -- ============================================================
 local function placeStamp() return os.time() end -- arg 1 do PlaceTower (hora do SO)
-
 local function playLimitHit()
   local lim = (tonumber(CONFIG.MaxPlayHours) or 0) * 3600
   local since = tonumber(Cfg.get("play_since", ""))
   return lim > 0 and since ~= nil and (os.time() - since) >= lim
 end
-
 -- Offsets: um valor por evento e por partida, em [-Max, +Max], a >= MinDiff dos
 -- valores do mesmo evento nas últimas partidas (mais recente primeiro).
 -- Se não der para respeitar todas, abandona as mais antigas; a última é sempre respeitada.
@@ -2015,6 +2165,9 @@ function Offsets.pos(i)
   if not c then return 0, 0 end
   return tonumber(c.px[i]) or 0, tonumber(c.pz[i]) or 0
 end
+-- ============================================================
+--  REPLAYER
+-- ============================================================
 Replayer.warned, Replayer.skipOn = {}, false
 local function warnOnce(key, msg, dur)
   if Replayer.warned[key] then return end
@@ -2405,7 +2558,7 @@ function Replayer.finishMatch(macro)
     end
   end
 end
--- lobby: espera o passe ser confirmado (máx. 20s) antes de iniciar a partida
+-- lobby: espera o passe ser confirmado (máx. 20s), resgata o que houver e inicia a partida
 function Replayer.cycle(macro)
   if IN_LOBBY then
     if playLimitHit() then
@@ -2421,6 +2574,8 @@ function Replayer.cycle(macro)
     end
     if abort() then return end
     if not Levels.passReady then log("passe não confirmado em 20s — seguindo sem ele") end
+    Claim.tick()
+    if abort() then return end
     Loadout.apply(macro)
     task.wait(0.8)
     Lobby.start(macro)
@@ -2462,7 +2617,6 @@ function Replayer.play(name, resumed)
   if not resumed or not tonumber(Cfg.get("play_since", "")) then Cfg.set("play_since", os.time()) end
   Replayer.token += 1
   local my = Replayer.token
-  Replayer.macro, Replayer.macroName = macro, name
   Replayer.active, Replayer.stopFlag, Replayer.running = true, false, true
   Match.ended, Match.endData = false, nil
   Cfg.set("replay_on", "on")
@@ -2497,203 +2651,11 @@ function Replayer.play(name, resumed)
   end)
 end
 function Replayer.stop(keepResume)
-  -- loga quem chamou (ajuda a descobrir o que parou o replay)
-  local tb = (debug and debug.traceback and debug.traceback("", 2)) or ""
-  log("Replayer.stop | keepResume=" .. tostring(keepResume) .. "\n" .. tb)
   Replayer.stopFlag = true
   Replayer.active = false
   if not keepResume then Cfg.set("replay_on", "off") end
   Gui.refresh(true)
   Gui.updateRows()
-end
--- ============================================================
---  HUMANIZER — durante o replay: W/A/S/D quase contínuo + mouse passeando
---  DENTRO da janela do Roblox (nunca a menos de MouseMargin px da borda).
---  Só roda com o Roblox em foco, e para quando o macro está agindo (teclas).
--- ============================================================
-Human.enabled = true
-Human.held = {}
-Human.focused = true
-Human.DIRS = {
-  W = { Enum.KeyCode.W, Vector3.new(0, 0, -1), "S" },
-  S = { Enum.KeyCode.S, Vector3.new(0, 0, 1), "W" },
-  A = { Enum.KeyCode.A, Vector3.new(-1, 0, 0), "D" },
-  D = { Enum.KeyCode.D, Vector3.new(1, 0, 0), "A" },
-}
-Human.NAMES = { "W", "A", "S", "D" }
-pcall(function() Human.vim = game:GetService("VirtualInputManager") end)
-Human.canMouse = (mousemoverel ~= nil) or (Human.vim ~= nil)
-function Human.key(kc, down)
-  if Human.vim then
-    local ok = pcall(function() Human.vim:SendKeyEvent(down, kc, false, game) end)
-    if ok then return true end
-  end
-  local fn
-  if down then fn = keypress else fn = keyrelease end
-  if fn then return (pcall(fn, kc.Value)) end
-  return false
-end
-function Human.releaseAll()
-  for n in pairs(Human.held) do pcall(Human.key, Human.DIRS[n][1], false) end
-  Human.held = {}
-end
--- condições para mexer teclado/mouse
-function Human.canRun()
-  if UNLOADED or Recorder.active or not Replayer.active or Replayer.stopFlag or Match.ended then return false end
-  if not IN_MATCH and not CONFIG.MoveInLobby then return false end
-  if not Human.focused or UIS:GetFocusedTextBox() then return false end
-  -- se o executor sabe se o Roblox é a janela ativa, respeita (não mexe o mouse em outro programa)
-  local act = isrbxactive or iswindowactive
-  if act then
-    local ok, v = pcall(act)
-    if ok and v == false then return false end
-  end
-  return true
-end
--- segura as teclas por 'dur' segundos; sai antes se o macro precisar agir
-function Human.hold(names, dur)
-  local ch = LocalPlayer.Character
-  local h = ch and ch:FindFirstChildOfClass("Humanoid")
-  if not h or h.Health <= 0 then task.wait(0.5); return end
-  local pressed, soft, vec = {}, false, Vector3.zero
-  for _, n in ipairs(names) do
-    if Human.key(Human.DIRS[n][1], true) then
-      Human.held[n] = true
-      pressed[#pressed + 1] = n
-    else -- sem input virtual: move o Humanoid direto
-      soft = true
-      vec = vec + Human.DIRS[n][2]
-    end
-  end
-  local t0 = os.clock()
-  while os.clock() - t0 < dur and Human.canRun() and not Act.busy do
-    if soft then pcall(function() h:Move(vec, true) end) end
-    task.wait()
-  end
-  for _, n in ipairs(pressed) do
-    Human.key(Human.DIRS[n][1], false)
-    Human.held[n] = nil
-  end
-  if soft then pcall(function() h:Move(Vector3.zero, true) end) end
-end
--- escolhe a próxima direção; se estiver longe do ponto inicial, volta pelo caminho contrário
-function Human.pickStep(prev)
-  local ch = LocalPlayer.Character
-  local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-  if hrp then
-    if not Human.home or Human.homeChar ~= ch then Human.home, Human.homeChar = hrp.Position, ch end
-    if prev and (hrp.Position - Human.home).Magnitude > CONFIG.MoveRadius then
-      local back = {}
-      for i, n in ipairs(prev) do back[i] = Human.DIRS[n][3] end
-      return back
-    end
-  end
-  local a = Human.NAMES[math.random(1, 4)]
-  if prev then
-    if math.random() < 0.4 then
-      a = Human.DIRS[prev[1]][3] -- volta
-    elseif a == prev[1] then
-      a = Human.NAMES[(table.find(Human.NAMES, a) % 4) + 1]
-    end
-  end
-  local names = { a }
-  if math.random() < 0.25 then -- às vezes duas teclas (diagonal)
-    if a == "W" or a == "S" then names[2] = math.random() < 0.5 and "A" or "D"
-    else names[2] = math.random() < 0.5 and "W" or "S" end
-  end
-  return names
-end
-function Human.walkLoop()
-  local prev
-  while not UNLOADED do
-    if not Human.canRun() then
-      Human.releaseAll()
-      prev = nil
-      task.wait(0.5)
-    elseif Act.busy then
-      task.wait(0.05) -- o macro está agindo: não segura tecla
-    else
-      local names = Human.pickStep(prev)
-      prev = names
-      local ok, err = pcall(Human.hold, names, rand(CONFIG.MoveHoldMin, CONFIG.MoveHoldMax))
-      if not ok then wlog("movimento: " .. tostring(err)); Human.releaseAll(); task.wait(1) end
-      task.wait(math.max(rand(0, CONFIG.MoveIdleMax), 0.03))
-    end
-  end
-end
--- limites do cursor dentro da janela: minX, minY, maxX, maxY
--- (o Y começa 40px mais abaixo para fugir da barra superior do Roblox)
-function Human.mouseBounds()
-  local vp = viewport()
-  local m = CONFIG.MouseMargin
-  return m, m + 40, vp.X - m, vp.Y - m
-end
-local function trunc(x) return x >= 0 and math.floor(x) or math.ceil(x) end
-function Human.moveCursor(dx, dy, cur)
-  if mousemoverel then return (pcall(mousemoverel, dx, dy)) end
-  if Human.vim then
-    return (pcall(function() Human.vim:SendMouseMoveEvent(cur.X + dx, cur.Y + dy, game) end))
-  end
-  return false
-end
--- anda até (tx, ty) lendo a posição REAL do cursor a cada frame;
--- cada passo é travado para o cursor nunca sair da caixa segura
-function Human.mouseTo(tx, ty, maxT)
-  local x0, y0, x1, y1 = Human.mouseBounds()
-  tx, ty = clamp(tx, x0, x1), clamp(ty, y0, y1)
-  local k = rand(0.05, 0.16) -- quanto menor, mais lento o deslizar
-  local t0 = os.clock()
-  while os.clock() - t0 < maxT and Human.canRun() do
-    local cur = UIS:GetMouseLocation()
-    local rx, ry = tx - cur.X, ty - cur.Y
-    if math.abs(rx) < 3 and math.abs(ry) < 3 then return true end
-    local dx = trunc(rx * k)
-    local dy = trunc(ry * k)
-    if dx == 0 and math.abs(rx) >= 3 then dx = rx > 0 and 2 or -2 end
-    if dy == 0 and math.abs(ry) >= 3 then dy = ry > 0 and 2 or -2 end
-    dx = dx + math.random(-1, 1) -- tremor leve
-    dy = dy + math.random(-1, 1)
-    dx = trunc(clamp(dx, x0 - cur.X, x1 - cur.X))
-    dy = trunc(clamp(dy, y0 - cur.Y, y1 - cur.Y))
-    if dx ~= 0 or dy ~= 0 then
-      if not Human.moveCursor(dx, dy, cur) then return false end
-    end
-    task.wait()
-  end
-  return false
-end
-function Human.mouseWander()
-  local x0, y0, x1, y1 = Human.mouseBounds()
-  if x1 <= x0 or y1 <= y0 then task.wait(1); return end
-  local cur = UIS:GetMouseLocation()
-  local tx = clamp(cur.X + rand(-300, 300), x0, x1)
-  local ty = clamp(cur.Y + rand(-200, 200), y0, y1)
-  if math.random() < 0.2 then tx, ty = rand(x0, x1), rand(y0, y1) end -- às vezes cruza a tela toda
-  Human.mouseTo(tx, ty, 3)
-  task.wait(rand(0.1, CONFIG.MousePauseMax))
-end
-function Human.mouseLoop()
-  if CONFIG.MoveMouse and not Human.canMouse then
-    log("mouse: executor sem mousemoverel/VirtualInputManager — só as teclas vão mexer")
-  end
-  while not UNLOADED do
-    if CONFIG.MoveMouse and Human.canMouse and Human.canRun() then
-      local ok, err = pcall(Human.mouseWander)
-      if not ok then wlog("mouse: " .. tostring(err)); task.wait(1) end
-    else
-      task.wait(0.5)
-    end
-  end
-end
-function Human.start()
-  if not Human.enabled then return end
-  track(UIS.WindowFocused:Connect(function() Human.focused = true end))
-  track(UIS.WindowFocusReleased:Connect(function()
-    Human.focused = false
-    Human.releaseAll()
-  end))
-  task.spawn(function() task.wait(rand(3, 8)); Human.walkLoop() end)
-  task.spawn(function() task.wait(rand(4, 9)); Human.mouseLoop() end)
 end
 -- ============================================================
 --  GUI
@@ -2830,6 +2792,7 @@ function Gui.build()
   corner(recBtn, 7)
   local tReplace = makeToggle(root, 12, Lang.t("autoReplace"))
   local tFast    = makeToggle(root, 136, Lang.t("fastMode"))
+  local tClaim   = makeToggle(root, 260, Lang.t("autoClaim"))
   local speedTitle = mk("TextLabel", {
     Position = UDim2.new(0, 12, 0, 112), Size = UDim2.new(0, 140, 0, 16), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.sub,
@@ -2877,6 +2840,11 @@ function Gui.build()
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.accentText, Text = Lang.t("save"),
   }, root)
   corner(saveBtn, 6)
+  local claimLbl = mk("TextLabel", {
+    Position = UDim2.new(0, 12, 0, 212), Size = UDim2.new(0, 376, 0, 14), BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = THEME.sub,
+    TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "",
+  }, root)
   local macrosBtn = mk("TextButton", {
     Position = UDim2.new(0, 12, 0, 232), Size = UDim2.new(0, 300, 0, 24), BackgroundColor3 = THEME.panel2,
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.text,
@@ -2897,7 +2865,7 @@ function Gui.build()
   local macroScroll = mk("ScrollingFrame", {
     Position = UDim2.new(0, 4, 0, 4), Size = UDim2.new(1, -8, 1, -8), BackgroundTransparency = 1,
     BorderSizePixel = 0, ScrollBarThickness = 2, ScrollBarImageColor3 = THEME.accent,
-    CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    CanvasSize = UDim2.new(), AutoMaticCanvasSize = Enum.AutomaticSize.Y,
     ScrollingDirection = Enum.ScrollingDirection.Y,
   }, macroDrop)
   mk("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, macroScroll)
@@ -2936,7 +2904,8 @@ function Gui.build()
   Gui.refs = {
     title = title, langBtn = langBtn, minBtn = minBtn, closeBtn = closeBtn,
     status = status, wave = waveLbl, recBtn = recBtn,
-    toggles = { replace = tReplace, fast = tFast },
+    toggles = { replace = tReplace, fast = tFast, claim = tClaim },
+    claim = claimLbl,
     speedTitle = speedTitle, speedCur = speedCur, speedBtns = speedBtns,
     webLabel = webLabel, webBox = webBox, saveBtn = saveBtn,
     macrosBtn = macrosBtn, playBtn = playBtn, macroDrop = macroDrop, macroScroll = macroScroll, footer = footer,
@@ -2962,6 +2931,12 @@ function Gui.build()
       if Fast.enabled then Fast.disable() else Fast.enable() end
       Gui.refresh(true)
     end)
+  end)
+  tClaim.holder.MouseButton1Click:Connect(function()
+    Claim.enabled = not Claim.enabled
+    Cfg.set("autoclaim", Claim.enabled and "on" or "off")
+    Claim.idleStatus()
+    Gui.refresh(true)
   end)
   saveBtn.MouseButton1Click:Connect(function()
     Webhook.setUrl(webBox.Text)
@@ -3148,6 +3123,7 @@ function Gui.applyLang()
   r.speedTitle.Text = Lang.t("speedTitle")
   r.toggles.replace.label.Text = Lang.t("autoReplace")
   r.toggles.fast.label.Text = Lang.t("fastMode")
+  r.toggles.claim.label.Text = Lang.t("autoClaim")
   for i, opt in ipairs(CONFIG.SpeedOptions) do
     if r.speedBtns[i] then r.speedBtns[i].Text = opt end
   end
@@ -3171,6 +3147,8 @@ function Gui.refresh(force)
   r.recBtn.TextColor3 = Recorder.active and Color3.fromRGB(255, 255, 255) or THEME.accentText
   setToggleUI(r.toggles.replace, AutoReplace.enabled)
   setToggleUI(r.toggles.fast, Fast.enabled)
+  setToggleUI(r.toggles.claim, Claim.enabled)
+  r.claim.Text = Claim.statusText()
   for i, opt in ipairs(CONFIG.SpeedOptions) do
     local b = r.speedBtns[i]
     if b then
@@ -3234,7 +3212,6 @@ unload = function(clearResume)
   pcall(function() Replayer.stopFlag, Replayer.active = true, false end)
   if clearResume then pcall(Cfg.set, "replay_on", "off") end
   pcall(function() Fast.disable(true, true, true) end)
-  pcall(Human.releaseAll)
   for _, c in ipairs(CONNECTIONS) do pcall(function() c:Disconnect() end) end
   CONNECTIONS = {}
   pcall(function() CAS:UnbindAction(HK_NAME) end)
@@ -3251,11 +3228,14 @@ local function init()
   if booted then return end -- trava: nunca monta tudo duas vezes
   booted = true
   Cfg.load()
+  Cfg.data.bp_level = nil -- chave antiga do nível do passe (substituída por bp_lv/bp_at)
   Webhook.load()
   Lang.load()
   Reg.loadLearned()
   Toast.build()
   AutoReplace.enabled = (Cfg.get("autoreplace", "on") == "on")
+  Claim.enabled = (Cfg.get("autoclaim", "on") == "on")
+  Claim.idleStatus()
   Speed.mode = Speed.sanitize(Cfg.get("speed", "OFF"))
   local sel = Cfg.get("selected", "")
   if sel ~= "" and Store.read(sel) ~= nil then Gui.selected = sel end
@@ -3267,7 +3247,6 @@ local function init()
   end))
   if IN_MATCH then Net.setupMatch() elseif IN_LOBBY then Lobby.setup() end
   Speed.startEnforcer()
-  Human.start()
   if IN_MATCH then
     task.spawn(function()
       while not UNLOADED do
@@ -3291,6 +3270,14 @@ local function init()
       while not UNLOADED do
         pcall(Levels.update)
         task.wait(5)
+      end
+    end)
+    -- resgate automático do passe (o ciclo do replay também chama Claim.tick no lobby)
+    task.spawn(function()
+      task.wait(AC.StartDelay)
+      while not UNLOADED do
+        Claim.tick()
+        task.wait(AC.Interval + math.random() * AC.Jitter)
       end
     end)
   end
