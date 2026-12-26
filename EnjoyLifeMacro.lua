@@ -3242,3 +3242,121 @@ task.delay(1.5, function()
         end
     end)
 end)
+-- [FIX7] quem parou o replay + nível do passe + discover útil
+do
+  local stopOld = Replayer.stop
+  function Replayer.stop(...)
+    local tb = (debug and debug.traceback and debug.traceback("", 2)) or ""
+    log("Replayer.stop chamado | keepResume=" .. tostring((...)) .. "\n" .. tb)
+    return stopOld(...)
+  end
+  local evOld = Replayer.runEvents
+  function Replayer.runEvents(macro)
+    evOld(macro)
+    log("runEvents terminou | abort=" .. tostring(abort()) .. " | ended=" .. tostring(Match.ended))
+  end
+
+  -- passe: não lê mais da GUI (pegava o popup de presente) e limpa o 2026 salvo
+  local fromGuiOld = Levels.fromGui
+  function Levels.fromGui(bp)
+    if bp then return nil end
+    return fromGuiOld(bp)
+  end
+  local updPrev = Levels.update
+  function Levels.update()
+    if Cfg.get("bp_level", "") == "2026" then Cfg.set("bp_level", "") end
+    return updPrev()
+  end
+
+  -- discover: só labels visíveis com level/lvl/tier, fora das skins
+  function Levels.discover()
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if not pg then return end
+    local n = 0
+    for _, d in ipairs(pg:GetDescendants()) do
+      if n >= 60 then break end
+      if d:IsA("TextLabel") and d.Text ~= "" and isVisible(d) and not d:FindFirstAncestor("OnDemandResources") then
+        local ln, tx = d.Name:lower(), d.Text:lower()
+        if ln:find("level", 1, true) or ln:find("lvl", 1, true) or ln:find("tier", 1, true)
+          or tx:find("lvl", 1, true) or tx:find("level", 1, true) then
+          n += 1
+          log("gui?:", d:GetFullName(), "=", d.Text)
+        end
+      end
+    end
+  end
+  if IN_LOBBY then task.delay(30, function() pcall(Levels.discover) end) end -- 2ª passada: abra Perfil/Passe antes
+end
+-- [FIX8] detecção automática: nível de conta e nível do passe
+do
+  local BLOCK = { "ondemandresources", "gifting", "giftdropdown", "pvp", "assault", "friendlybar" }
+
+  local function blocked(d)
+    local p = d
+    while p and p ~= game do
+      local n = p.Name:lower()
+      for _, b in ipairs(BLOCK) do
+        if n:find(b, 1, true) then return true end
+      end
+      p = p.Parent
+    end
+    return false
+  end
+
+  local function inPass(d)
+    local p = d
+    while p and p ~= game do
+      local n = p.Name:lower()
+      if n:find("pass", 1, true) or n:find("battle", 1, true) then return true end
+      p = p.Parent
+    end
+    return false
+  end
+
+  local function parseNum(d)
+    local t = d.Text:lower()
+    local n = t:match("^%s*lvl%.?%s*(%d+)%s*$")
+      or t:match("^%s*lv%.?%s*(%d+)%s*$")
+      or t:match("^%s*level%s*:?%s*(%d+)%s*$")
+      or t:match("^%s*tier%s*:?%s*(%d+)%s*$")
+    if not n then
+      local ln = d.Name:lower()
+      if ln:find("level", 1, true) or ln:find("lvl", 1, true) or ln:find("tier", 1, true) then
+        n = t:match("^%s*(%d+)%s*$")
+      end
+    end
+    n = n and tonumber(n)
+    if n and n >= 1 and n <= 500 then return n end
+  end
+
+  function Levels.fromGui(bp)
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if not pg then return nil end
+    local best
+    for _, d in ipairs(pg:GetDescendants()) do
+      if d:IsA("TextLabel") and d.Text ~= "" and isVisible(d) and not blocked(d)
+        and (inPass(d) == (bp and true or false)) then
+        local n = parseNum(d)
+        if n and (not best or n > best) then best = n end
+      end
+    end
+    if best then
+      Cfg.set(bp and "bp_level" or "acc_level", tostring(best))
+      log((bp and "passe" or "conta") .. ": nível " .. best .. " (detectado)")
+    end
+    return best
+  end
+
+  -- relê a cada 15s no lobby (pega o nível quando Perfil/Passe estiverem visíveis)
+  if IN_LOBBY then
+    local tok = {}
+    G.LGM_LV = tok
+    task.spawn(function()
+      while G.LGM_LV == tok do
+        task.wait(15)
+        pcall(Levels.update)
+      end
+    end)
+  end
+end
+init()
