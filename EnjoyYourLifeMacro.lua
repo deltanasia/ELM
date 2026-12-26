@@ -6,6 +6,7 @@
     # AutoSkip=ALL         -> sempre ligado
     # AutoSkip=1-5,9,12-20 -> ligado nessas waves, desligado nas outras
   Webhook: procure "EDITE O EMBED AQUI" (CONFIG.Embed e textos wh*)
+  Moeda atual do embed: preencha CONFIG.Currency (caminhos da GUI do lobby)
   Nível máximo na última wave: CONFIG.MaxOut
 =====================================================================
 ]]
@@ -159,6 +160,9 @@ local CONFIG = {
   EventTimeout = 0,            -- 0 = nenhum passo é cancelado por demora (só o fim da partida/PARAR)
   PlaceMaxWait = math.huge,    -- infinito: espera o dinheiro até a partida acabar
   UpgradeMaxWait = math.huge,  -- infinito
+  PlaceRichCash = 5000,        -- custo ainda desconhecido: acima disso, recusa = "dinheiro de sobra"
+  PlaceRefuseSkip = 5,         -- recusas do servidor COM dinheiro de sobra antes de pular o evento
+  PlaceRetryLater = 15,        -- de quanto em quanto tempo tenta de novo, em segundo plano, a torre pulada
   CashRetryMin = 0.2,
   CashRetryMax = 1.5,
   ActGapMin = 0.12,
@@ -194,6 +198,12 @@ local CONFIG = {
     Jitter = 5,
     OpenEvery = 90,            -- a cada quantos segundos o script ABRE o passe sozinho
   },
+  -- Moeda atual do embed: caminhos dos textos de Gold e Crystals no LOBBY,
+  -- relativos ao PlayerGui (ex.: "GUI.Algo.Gold.TextLabel"). Vazio = campo mostra N/A.
+  Currency = {
+    Gold = "",
+    Crystals = "",
+  },
   IgnoredFiles = { "config.txt", "webhook.txt", "proxy.txt", "lang.txt", "offsets.txt" },
   SpeedOptions = { "0.5x", "OFF", "1.5x" },
   GuiW = 400,
@@ -204,14 +214,16 @@ local CONFIG = {
   --  EDITE O EMBED AQUI  (webhook de Vitória / Derrota / Fim da partida)
   --  Título, rodapé, cores e quais campos aparecem ficam neste bloco.
   --  Os TEXTOS dos campos ficam em STRINGS (procure "EDITE O EMBED AQUI" lá).
+  --  Language: "en" / "pt" fixa o idioma do embed; "" segue o botão de idioma da janela.
   -- ==========================================================
   Embed = {
     Username = "", AvatarUrl = "", Content = "",
+    Language = "en",
     Title = "Auto Farm", ShowPlayer = true,
     Footer = "EYL {version}", FooterIcon = "",
     ThumbnailUrl = "", ImageUrl = "", Timestamp = true,
     Colors = { win = 0x00E682, lose = 0xFF3B3B, neutral = 0x5865F2 },
-    Show = { overview = true, rewards = true, session = true, state = true, result = true, time = true },
+    Show = { overview = true, rewards = true, currency = true, state = true, result = true, time = true },
   },
 }
 local THEME = {
@@ -234,7 +246,7 @@ local Net, Wave, Match, Reg, Act = {}, { current = -1, startClock = os.clock(), 
 local Fast, AutoSkip, Loadout, Vip = {}, {}, {}, {}
 local Speed = { mode = "OFF", mult = 1, tries = 0, lastTry = 0 }
 local AutoReplace, Webhook, Lobby, Recorder, Replayer, Claim = {}, {}, {}, {}, {}, {}
-local Levels, Session = {}, {}
+local Levels, Session, Currency = {}, {}, {}
 local Cash = { last = nil, seq = 0, mark = 0 }
 local Gui = { refs = {}, macros = {}, rows = {}, minimized = false, macrosOpen = false, userMoved = false, selected = nil }
 Replayer.active, Replayer.stopFlag, Replayer.running, Replayer.token = false, false, false, 0
@@ -305,6 +317,7 @@ local STRINGS = {
     teleportFail = "Não consegui voltar ao lobby",
     resumed = "Retomando replay: ",
     placeFail = "Falha ao colocar: ",
+    placeSkip = "Servidor recusou (pulado, tentando depois): ",
     unknownTower = "Torres desconhecidas ignoradas: grave desde o início",
     overrideFail = "MapOverride recusado — usando re-roll",
     replayError = "Replay parou por erros repetidos (veja o console)",
@@ -324,7 +337,7 @@ local STRINGS = {
     whAccLevel = "Nível da Conta Atual", whBpLevel = "Nível do Passe de Batalha Atual",
     whRewards = "Recompensas da Partida",
     whGold = "Ouro", whCrystals = "Cristais", whXP = "XP",
-    whSession = "Totais da Sessão",
+    whCurrency = "Moeda Atual",
     whState = "Estado Atual", whResult = "Resultado da Partida", whTime = "Tempo da Partida",
     whUnsure = "não confirmado",
     whStIdle = "PARADO", whStRec = "GRAVANDO", whStReplay = "REPRODUZINDO",
@@ -362,6 +375,7 @@ local STRINGS = {
     teleportFail = "Could not return to lobby",
     resumed = "Resuming replay: ",
     placeFail = "Failed to place: ",
+    placeSkip = "Server refused (skipped, retrying later): ",
     unknownTower = "Unknown towers ignored: record from the start",
     overrideFail = "MapOverride refused — using re-roll",
     replayError = "Replay stopped after repeated errors (see console)",
@@ -381,7 +395,7 @@ local STRINGS = {
     whAccLevel = "Current Account Level", whBpLevel = "Current Battlepass Level",
     whRewards = "Match Rewards",
     whGold = "Gold", whCrystals = "Crystals", whXP = "XP",
-    whSession = "Session Totals",
+    whCurrency = "Current Currency",
     whState = "Current State", whResult = "Match Result", whTime = "Match Time",
     whUnsure = "not confirmed",
     whStIdle = "IDLE", whStRec = "RECORDING", whStReplay = "REPLAYING",
@@ -400,6 +414,13 @@ end
 function Lang.t(key)
   local pack = STRINGS[Lang.code] or STRINGS.pt
   return pack[key] or STRINGS.pt[key] or key
+end
+-- idioma do webhook (CONFIG.Embed.Language); vazio = segue a janela
+local function WL(key)
+  local code = CONFIG.Embed.Language
+  local pack = (type(code) == "string" and code ~= "") and STRINGS[code] or nil
+  if pack and pack[key] then return pack[key] end
+  return Lang.t(key)
 end
 -- ============================================================
 --  STORE (macros em arquivo)
@@ -1364,6 +1385,36 @@ function Session.add(gold, crystals)
   Cfg.set("sess_crystals", c + (tonumber(crystals) or 0))
 end
 -- ============================================================
+--  MOEDA ATUAL (Gold/Crystals da conta) — lida no LOBBY dos caminhos em CONFIG.Currency
+--  e guardada no config. No embed: valor do lobby + o que a partida rendeu.
+--  Caminhos vazios = N/A (o script não adivinha nomes da GUI).
+-- ============================================================
+function Currency.parse(text)
+  local s = tostring(text or ""):gsub(",", "")
+  local num, suf = s:match("([%d%.]+)%s*([KkMmBb]?)")
+  local n = tonumber(num)
+  if not n then return nil end
+  suf = (suf or ""):upper()
+  if suf == "K" then n = n * 1e3 elseif suf == "M" then n = n * 1e6 elseif suf == "B" then n = n * 1e9 end
+  return math.floor(n + 0.5)
+end
+function Currency.read(path)
+  if type(path) ~= "string" or path == "" then return nil end
+  local o = pgFind(path)
+  if not (o and (o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox"))) then return nil end
+  return Currency.parse(o.Text)
+end
+function Currency.update()
+  if not IN_LOBBY then return end
+  local g, c = Currency.read(CONFIG.Currency.Gold), Currency.read(CONFIG.Currency.Crystals)
+  if g and tostring(g) ~= Cfg.get("cur_gold", "") then Cfg.set("cur_gold", g) end
+  if c and tostring(c) ~= Cfg.get("cur_crystals", "") then Cfg.set("cur_crystals", c) end
+end
+function Currency.total(gainGold, gainCrystals)
+  local g, c = tonumber(Cfg.get("cur_gold", "")), tonumber(Cfg.get("cur_crystals", ""))
+  return g and (g + (tonumber(gainGold) or 0)) or nil, c and (c + (tonumber(gainCrystals) or 0)) or nil
+end
+-- ============================================================
 --  AUTO CLAIM — abre o passe e as missões sozinho, lê o tier e coleta
 --  Recompensa: ClientRequestTierClaim:InvokeServer(idDoPasse, tier) -> true
 --  Missão:     ClientClaimBattlePassQuestRequest:FireServer(idDaMissão)
@@ -1642,9 +1693,9 @@ local function whValue(x)
   if x == nil or x == "" or x == "N/A" then return "N/A" end
   return tostring(x)
 end
--- EDITE O EMBED AQUI: linhas do campo "Visão Geral" (ordem e conteúdo)
+-- EDITE O EMBED AQUI: linhas do campo "Visão Geral / Tower Overview" (ordem e conteúdo)
 local function whOverview(macro, accLevel, bpLevel)
-  local L, sep = Lang.t, "┃ "
+  local L, sep = WL, "┃ "
   local statusTxt = Recorder.active and L("whStRec") or (Replayer.active and L("whStReplay") or L("whStIdle"))
   return table.concat({
     sep .. L("whStatus") .. ": " .. statusTxt,
@@ -1663,7 +1714,7 @@ function Webhook.finish(macro, result, sure)
   Webhook.resultSent = true
   if (Webhook.startedAt or 0) == 0 then Webhook.startedAt = os.clock() end
   Match.fillFromGui()
-  local L, me, uid = Lang.t, LocalPlayer.Name, LocalPlayer.UserId
+  local L, me, uid = WL, LocalPlayer.Name, LocalPlayer.UserId
   local d = Match.endData
   local function mine(m)
     if type(m) ~= "table" then return nil end
@@ -1695,7 +1746,7 @@ function Webhook.finish(macro, result, sure)
   if xp == nil then xp = Webhook.guiReward("xp") end
   if crystals == nil then crystals = Webhook.guiReward("crystal") end
   Session.add(gold, crystals)
-  local sGold, sCrystals = Session.get()
+  local curGold, curCrystals = Currency.total(gold, crystals)
   local accLevel, bpLevel = Levels.update()
   local resultTxt = (result == "victory" and L("whWin")) or (result == "defeat" and L("whLose")) or L("whEnd")
   local resultLine = resultTxt .. (sure and "" or (" (" .. L("whUnsure") .. ")"))
@@ -1704,14 +1755,14 @@ function Webhook.finish(macro, result, sure)
   local timeTxt = string.format("%dm %ds", math.floor(secs / 60), secs % 60)
   local rewards = string.format("%s: %s | %s: %s | %s: %s",
     L("whGold"), fmtNum(gold), L("whCrystals"), fmtNum(crystals), L("whXP"), fmtNum(xp))
-  local totals = string.format("%s: %s | %s: %s", L("whGold"), fmtNum(sGold), L("whCrystals"), fmtNum(sCrystals))
+  local currency = string.format("%s: %s | %s: %s", L("whGold"), fmtNum(curGold), L("whCrystals"), fmtNum(curCrystals))
   local C = CONFIG.Embed.Colors
   local color = C.neutral
   if result == "victory" then color = C.win elseif result == "defeat" then color = C.lose end
   local fields = {}
   addField(fields, "overview", L("whOverview"), whOverview(macro, accLevel, bpLevel))
   addField(fields, "rewards", L("whRewards"), rewards)
-  addField(fields, "session", L("whSession"), totals)
+  addField(fields, "currency", L("whCurrency"), currency)
   addField(fields, "state", L("whState"), L("whReturning"))
   addField(fields, "result", L("whResult"), resultLine)
   addField(fields, "time", L("whTime"), timeTxt)
@@ -2111,9 +2162,11 @@ end
 -- os.clock() aceito; depois do update do anticheat pode ser os.time().
 -- O script alterna a cada tentativa que falha e grava no config qual funcionou.
 local STAMP_FN = { clock = os.clock, time = os.time }
+local function baseStamp()
+  return Cfg.get("placestamp", "clock") == "time" and "time" or "clock"
+end
 local function stampPick(attempt)
-  local base = Cfg.get("placestamp", "clock")
-  if base ~= "time" then base = "clock" end
+  local base = baseStamp()
   if (attempt or 1) % 2 == 0 then return base == "clock" and "time" or "clock" end
   return base
 end
@@ -2235,6 +2288,7 @@ end
 --  REPLAYER
 -- ============================================================
 Replayer.warned, Replayer.skipOn = {}, false
+Replayer.cost = {} -- custo aprendido de cada torre (dinheiro que some ao colocar)
 local function warnOnce(key, msg, dur)
   if Replayer.warned[key] then return end
   Replayer.warned[key] = true
@@ -2252,11 +2306,85 @@ end
 local function lvText(tw)
   return string.format("caminho 1 = %d, caminho 2 = %d", seqCountIn(tw.seq, 1), seqCountIn(tw.seq, 2))
 end
+-- ---------- geometria: distância entre torres (plano X/Z) ----------
+local CLOSE_RANGE = 6 -- só pares gravados a menos disso entre si importam
+local function flat(a, b)
+  local dx, dz = a.X - b.X, a.Z - b.Z
+  return math.sqrt(dx * dx + dz * dz)
+end
+-- folga mínima de "pos" em relação às torres vizinhas: distância atual - distância GRAVADA.
+-- negativa = a torre ficaria mais perto do vizinho do que na gravação (risco de recusa)
+local function posMargin(tw, pos)
+  local worst = math.huge
+  for _, o in ipairs(Reg.order) do
+    if o ~= tw and not o.sold and o.base and o.pos and tw.base then
+      local rec = flat(tw.base, o.base)
+      if rec < CLOSE_RANGE then
+        local m = flat(pos, o.pos) - rec
+        if m < worst then worst = m end
+      end
+    end
+  end
+  return worst
+end
+local function nearestInfo(tw)
+  local best, bd, brec
+  for _, o in ipairs(Reg.order) do
+    if o ~= tw and not o.sold and o.pos and tw.pos then
+      local d = flat(tw.pos, o.pos)
+      if not bd or d < bd then
+        best, bd = o, d
+        brec = (o.base and tw.base) and flat(tw.base, o.base) or nil
+      end
+    end
+  end
+  return best, bd, brec
+end
+-- candidatas de posição (todas dentro de ±0.02 da gravada): primeiro as que respeitam a
+-- distância gravada (na ordem de preferência: o deslocamento sorteado vem primeiro),
+-- depois as de maior folga
+function Replayer.posCandidates(tw, dx, dz)
+  local b = tw.base
+  local raw = { { dx, dz }, { dx / 2, dz / 2 }, { -dx, -dz }, { 0, 0 } }
+  local R = CONFIG.Offsets.Max or 0.02
+  for _, a in ipairs({ -R, 0, R }) do
+    for _, c in ipairs({ -R, 0, R }) do
+      if a ~= 0 or c ~= 0 then raw[#raw + 1] = { a, c } end
+    end
+  end
+  local list = {}
+  for i, c in ipairs(raw) do
+    local p = Vector3.new(b.X + c[1], b.Y, b.Z + c[2])
+    list[#list + 1] = { pos = p, m = posMargin(tw, p), i = i }
+  end
+  table.sort(list, function(x, y)
+    local xo, yo = x.m >= 0, y.m >= 0
+    if xo ~= yo then return xo end
+    if xo then return x.i < y.i end
+    if x.m ~= y.m then return x.m > y.m end
+    return x.i < y.i
+  end)
+  return list
+end
+-- aprende quanto custa a torre: dinheiro antes - dinheiro logo depois de colocar (menor amostra)
+local function learnCost(name, before)
+  if not before then return end
+  task.delay(0.8, function()
+    local after = Cash.peek()
+    if not after then return end
+    local c = before - after
+    if c > 0 then
+      local old = Replayer.cost[name]
+      if not old or c < old then Replayer.cost[name] = c end
+    end
+  end)
+end
 function Replayer.placeOnce(tw, attempt)
   return Act.run(function()
     local startAt = os.clock()
     tw.idAt = 0
     Cash.mark = Cash.seq
+    local before = Cash.peek()
     local entry = Net.pushPending(tw.n)
     local ok, res = Net.invoke("PlaceTower", placeStamp(attempt), tw.name, tw.pos, tw.rot or 0)
     if res == nil then
@@ -2272,6 +2400,7 @@ function Replayer.placeOnce(tw, attempt)
       return false
     end
     tw.upSentAt = nil -- torre nova: nenhuma confirmação de upgrade antiga vale
+    learnCost(tw.name, before)
     local used = stampPick(attempt)
     if Cfg.get("placestamp", "clock") ~= used then
       Cfg.set("placestamp", used)
@@ -2290,24 +2419,69 @@ function Replayer.waitId(tw)
   while not tw.id and not abort() and not Match.ended and os.clock() - t0 < 10 do task.wait(0.2) end
   return tw.id ~= nil
 end
-function Replayer.place(tw, maxWait, halt)
+-- coloca a torre. Falha de dois tipos (o log diz qual):
+--   · sem dinheiro  -> espera o dinheiro subir (sem limite)
+--   · servidor RECUSOU com dinheiro de sobra -> tenta outras posições (±0.02); com canSkip,
+--     depois de PlaceRefuseSkip recusas devolve (false, "refused") para o macro seguir
+function Replayer.place(tw, maxWait, halt, canSkip)
   halt = halt or abort
-  local spent, attempt, lastLog = 0, 0, 0
+  local spent, attempt, lastLog, refused = 0, 0, 0, 0
   while not halt() and not Match.ended do
     local att = attempt + 1
     local a = os.clock()
     if Replayer.placeOnce(tw, att) then return true end
     attempt = att
-    if attempt == 1 or os.clock() - lastLog > 15 then
+    local cash, cost = Cash.peek(), Replayer.cost[tw.name]
+    local rich = cash ~= nil and ((cost ~= nil and cash >= cost * 1.5) or (cost == nil and cash >= CONFIG.PlaceRichCash))
+    local realTry = (stampPick(att) == baseStamp()) -- tentativa com o selo que costuma valer
+    if rich and realTry then
+      refused += 1
+      if canSkip or refused <= 3 or os.clock() - lastLog > 15 then
+        lastLog = os.clock()
+        local near, nd, nrec = nearestInfo(tw)
+        log(string.format("colocar %s: servidor RECUSOU com dinheiro de sobra (recusa %d, selo os.%s) [%s] | dinheiro %s | custo %s | posição %.3f, %.3f | vizinha mais próxima: %s a %s (gravado: %s)",
+          tostring(tw.name), refused, stampPick(att), tostring(Replayer.lastPlaceErr or "?"),
+          fmtNum(cash), cost and fmtNum(cost) or "desconhecido", tw.pos.X, tw.pos.Z,
+          near and ("torre " .. near.n) or "nenhuma", nd and string.format("%.3f", nd) or "-",
+          nrec and string.format("%.3f", nrec) or "-"))
+      end
+      if canSkip and refused >= CONFIG.PlaceRefuseSkip then return false, "refused" end
+      if tw.cands and #tw.cands > 1 then tw.pos = tw.cands[refused % #tw.cands + 1].pos end
+    elseif attempt == 1 or os.clock() - lastLog > 15 then
       lastLog = os.clock()
-      log(string.format("colocar %s falhou (tentativa %d, selo os.%s) [%s] — esperando dinheiro",
-        tostring(tw.name), attempt, stampPick(att), tostring(Replayer.lastPlaceErr or "?")))
+      log(string.format("colocar %s não aceito (tentativa %d, selo os.%s) [%s] | dinheiro %s | custo %s — esperando dinheiro",
+        tostring(tw.name), attempt, stampPick(att), tostring(Replayer.lastPlaceErr or "?"),
+        cash and fmtNum(cash) or "N/A", cost and fmtNum(cost) or "desconhecido"))
     end
     Cash.pause(CONFIG.CashRetryMax)
     spent = spent + (os.clock() - a)
     if spent > maxWait then return false end
   end
   return false
+end
+-- torre pulada pelo servidor: continua tentando em segundo plano (sem travar o macro)
+function Replayer.retryLater(tw)
+  if tw.bg then return end
+  tw.bg = true
+  local gen = Reg.gen
+  task.spawn(function()
+    local k = 0
+    while not abort() and not Match.ended and Reg.gen == gen and not tw.sold and not tw.alive do
+      local t0 = os.clock()
+      while os.clock() - t0 < CONFIG.PlaceRetryLater and not abort() and not Match.ended and not tw.sold do
+        task.wait(0.5)
+      end
+      if abort() or Match.ended or tw.sold or Reg.gen ~= gen then break end
+      k += 1
+      if tw.cands and #tw.cands > 0 then tw.pos = tw.cands[k % #tw.cands + 1].pos end
+      if Replayer.placeOnce(tw, 1) then
+        tw.alive, tw.skipped = true, false
+        log(string.format("torre %d (%s) colocada em segundo plano (tentativa %d) — níveis que faltam: o nível máximo da última wave completa", tw.n, tostring(tw.name), k))
+        break
+      end
+    end
+    tw.bg = false
+  end)
 end
 -- um envio de upgrade + espera da confirmação do servidor.
 -- tw.upSentAt = momento do PRIMEIRO envio deste nível: uma confirmação atrasada
@@ -2410,16 +2584,43 @@ function Replayer.exec(ev)
     local n, x, y, z = tonumber(f[1]), tonumber(f[3]), tonumber(f[4]), tonumber(f[5])
     if not (n and f[2] and x and y and z) then log("PLACE inválido no macro, ignorado"); return end
     local dx, dz = Offsets.pos(ev.idx or 0)
-    local tw = { n = n, name = f[2], pos = Vector3.new(x + dx, y, z + dz), rot = tonumber(f[6]) or 0,
+    local base = Vector3.new(x, y, z)
+    local tw = { n = n, name = f[2], base = base, pos = Vector3.new(x + dx, y, z + dz), rot = tonumber(f[6]) or 0,
       seq = {}, alive = false, deaths = 0 }
     Reg.add(tw)
-    if Replayer.place(tw, CONFIG.PlaceMaxWait) then tw.alive = true
-    elseif not abort() then Toast.show(Lang.t("placeFail") .. tw.name, 3) end
+    -- escolhe o deslocamento que NÃO deixa a torre mais perto do vizinho do que na gravação
+    tw.cands = Replayer.posCandidates(tw, dx, dz)
+    local c1 = tw.cands[1]
+    tw.pos = c1.pos
+    if c1.i ~= 1 then
+      log(string.format("torre %d: deslocamento ajustado para não ficar perto demais da vizinha (folga %s)",
+        n, c1.m == math.huge and "-" or string.format("%.3f", c1.m)))
+    end
+    local okP, why = Replayer.place(tw, CONFIG.PlaceMaxWait, nil, true)
+    if okP then
+      tw.alive = true
+    elseif not abort() and not Match.ended then
+      if why == "refused" then
+        tw.skipped = true
+        Toast.show(Lang.t("placeSkip") .. tw.name, 4)
+        log(string.format("torre %d (%s) PULADA: o servidor recusou %d vezes com dinheiro de sobra — o macro segue, tentarei de novo a cada %ds",
+          n, tw.name, CONFIG.PlaceRefuseSkip, CONFIG.PlaceRetryLater))
+        Replayer.retryLater(tw)
+      else
+        Toast.show(Lang.t("placeFail") .. tw.name, 3)
+      end
+    end
     return
   end
   local n = tonumber(f[1])
   local tw = n and Reg.byNum[n]
   if not tw then log("evento " .. typ .. " ignorado: torre " .. tostring(n) .. " não existe no replay"); return end
+  -- torre pulada (servidor recusou a colocação): os passos dela não rodam
+  if tw.skipped and not tw.alive then
+    if typ == "SELL" then tw.sold = true end
+    log("evento " .. typ .. " ignorado: torre " .. n .. " (" .. tostring(tw.name) .. ") foi pulada — servidor recusou a colocação")
+    return
+  end
   -- vender uma torre que já morreu: não gasta dinheiro recolocando só para vender
   if typ == "SELL" and tw.dead and not tw.replacing and not tw.sold then
     tw.sold, tw.alive = true, false
@@ -2823,6 +3024,7 @@ function Replayer.cycle(macro)
     end
     if abort() then return end
     if not Levels.passReady then log("passe não confirmado — seguindo sem ele") end
+    pcall(Currency.update)
     Loadout.apply(macro)
     task.wait(rand(1.5, 3.5)) -- espera aleatória no lobby
     Lobby.start(macro)
@@ -3509,6 +3711,7 @@ local function init()
       task.wait(3)
       while not UNLOADED do
         pcall(Levels.update)
+        pcall(Currency.update)
         task.wait(5)
       end
     end)
