@@ -97,6 +97,25 @@ local function dump(v, d)
   end
   return tostring(v)
 end
+-- espera um evento (BindableEvent) com tempo máximo. Acorda NO INSTANTE em que o evento dispara.
+-- pred(...) opcional filtra o evento. Retorna true se o evento veio, false se estourou o tempo.
+local function waitEvent(bind, maxT, pred)
+  local gate = Instance.new("BindableEvent")
+  local fired, hit, conn = false, false, nil
+  local function wake(ok)
+    if fired then return end
+    fired, hit = true, ok
+    if conn then conn:Disconnect() end
+    gate:Fire()
+  end
+  conn = bind.Event:Connect(function(...)
+    if not pred or pred(...) then wake(true) end
+  end)
+  task.delay(maxT, wake, false)
+  if not fired then gate.Event:Wait() end
+  gate:Destroy()
+  return hit
+end
 -- [FURTIVO] nome aleatório e parent escondido (gethui -> CoreGui -> PlayerGui)
 local function randName()
   local chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -133,7 +152,7 @@ local CONFIG = {
   ReviveTowers = {},
   RebuildTowers = {},
   PlaceConfirmWait = 4,
-  UpgradeConfirmWait = 2,      -- antes 5s: confirma mais rápido e retenta na hora
+  UpgradeConfirmWait = 0.8,    -- confirmação do upgrade chega por evento; sem ela em 0.8s tenta de novo
   InvokeTimeout = 10,
   EventTimeout = 300,
   -- modo instantâneo: PLACE e UPGRADE executam assim que a wave chega e há dinheiro,
@@ -142,11 +161,11 @@ local CONFIG = {
   InstantTypes = { PLACE = true, UPGRADE = true },
   PlaceMaxWait = 240,          -- desiste de uma torre após tanto tempo sem conseguir
   UpgradeMaxWait = 240,
-  CashRetryMin = 0.35,         -- mínimo entre tentativas (não floodar o servidor)
-  CashRetryMax = 1.5,          -- máximo esperando o dinheiro subir
+  CashRetryMin = 0.2,          -- mínimo entre tentativas (não floodar o servidor)
+  CashRetryMax = 1.5,          -- máximo esperando o dinheiro subir (reserva do observador)
   ActGapMin = 0.12,            -- intervalo entre ações (aumente se o jogo flagar)
   ActGapJitter = 0.12,
-  JitterMin = 0.03,
+  JitterMin = 0.03,            -- pausa aleatória antes de eventos NÃO instantâneos
   JitterMax = 0.12,
   GuiRefreshInterval = 1,
   SpeedEnforceInterval = 2,
@@ -156,6 +175,48 @@ local CONFIG = {
   SpeedOptions = { "0.5x", "OFF", "1.5x" },
   GuiW = 400,
   GuiH = 288,
+  LButtonSize = 56,            -- tamanho (px) do botão "L" que reabre a janela minimizada
+  -- Modo Leve: quantos objetos novos processa por frame (menor = mais suave, mais lento)
+  FastBatch = 120,
+  -- movimento aleatório durante o replay
+  MoveHoldMin = 0.4,           -- segura cada direção entre MoveHoldMin e MoveHoldMax (s)
+  MoveHoldMax = 1.5,
+  MoveIdleMax = 0.25,          -- pausa máxima entre uma direção e a próxima (s)
+  MoveRadius = 18,             -- se passar disso (studs) do ponto inicial, volta
+  MoveInLobby = false,         -- true = também anda no lobby
+  MoveMouse = true,            -- mexe o cursor do mouse junto
+  MouseMargin = 60,            -- o cursor nunca chega a menos disso (px) da borda da janela
+  MousePauseMax = 1.5,         -- pausa máxima entre um movimento do mouse e outro (s)
+  -- ============================================================
+  --  EMBED DO DISCORD (mude aqui; não precisa mexer no módulo Webhook)
+  --  Os textos dos campos (ex.: "Nível da Conta Atual") ficam em STRINGS (chaves wh*)
+  -- ============================================================
+  Embed = {
+    Username = "",             -- nome do bot ("" = o nome do webhook)
+    AvatarUrl = "",            -- imagem do bot ("" = a do webhook)
+    Content = "",              -- texto FORA do embed (ex.: "<@SEU_ID>" para te marcar)
+    Title = "Auto Farm",       -- vira "Auto Farm — Vitória", "Auto Farm — Início da Partida"...
+    ShowPlayer = true,         -- mostra seu nick abaixo do título
+    Footer = "LGM {version}",  -- {version} vira o número da versão
+    FooterIcon = "",
+    ThumbnailUrl = "",         -- imagem pequena no canto
+    ImageUrl = "",             -- imagem grande embaixo
+    Timestamp = true,
+    Colors = {                 -- 0xRRGGBB
+      start = 0x5865F2,
+      win = 0x00E682,
+      lose = 0xFF3B3B,
+      neutral = 0x5865F2,
+    },
+    Show = {                   -- false = esconde o campo
+      overview = true,         -- Visão Geral (status, modo, mapa, níveis)
+      rewards = true,          -- recompensas da partida
+      session = true,          -- totais da sessão
+      state = true,            -- estado atual
+      result = true,           -- resultado
+      time = true,             -- tempo da partida
+    },
+  },
 }
 local THEME = {
   bg         = Color3.fromRGB(0, 0, 0),
@@ -178,9 +239,13 @@ local Fast, AutoSkip, Loadout, Vip = {}, {}, {}, {}
 local Speed = { mode = "OFF", mult = 1, tries = 0, lastTry = 0 }
 local AutoReplace, Webhook, Lobby, Recorder, Replayer, Human = {}, {}, {}, {}, {}, {}
 local Levels, Session = {}, {}
-local Cash = { lastScan = -math.huge }
+local Cash = { lastScan = -math.huge, seq = 0, mark = 0 }
 local Gui = { refs = {}, macros = {}, rows = {}, minimized = false, macrosOpen = false, userMoved = false, selected = nil }
 Replayer.active, Replayer.stopFlag, Replayer.running, Replayer.token = false, false, false, 0
+-- observadores (disparam no instante do evento)
+Wave.bind = Instance.new("BindableEvent")   -- onda mudou
+Cash.bind = Instance.new("BindableEvent")   -- dinheiro SUBIU
+Net.upBind = Instance.new("BindableEvent")  -- servidor confirmou um upgrade (id da torre)
 local function abort() return (not Replayer.active) or Replayer.stopFlag or UNLOADED end
 -- ============================================================
 --  CFG
@@ -527,10 +592,13 @@ function Toast.show(msg, duration, fade)
   end
 end
 -- ============================================================
---  FAST MODE (redução de gráficos)
+--  FAST MODE (só reduz gráficos)
+--  Não mexe em PlayerGui, não esconde torres/mapa (nada de Material/Decal),
+--  e processa em lotes pequenos para não travar o replay.
 -- ============================================================
 Fast.enabled, Fast.restoring, Fast.token = false, false, 0
 Fast.originals = setmetatable({}, { __mode = "k" })
+Fast.queue = {}
 local function noSeq() return NumberSequence.new(1) end
 local function setProp(inst, prop, value, guarded)
   local okR, cur = pcall(function() return inst[prop] end)
@@ -559,9 +627,6 @@ local function applyFast(inst)
       return
     elseif inst:IsA("BasePart") then
       setProp(inst, "CastShadow", false)
-      setProp(inst, "Material", Enum.Material.SmoothPlastic)
-    elseif inst:IsA("Decal") or inst:IsA("Texture") then
-      setProp(inst, "Transparency", 1)
     end
   end)
 end
@@ -572,6 +637,7 @@ function Fast.enable(silent)
   Fast.enabled = true
   Fast.token += 1
   local token = Fast.token
+  Fast.queue = {}
   pcall(function()
     local r = settings().Rendering
     Fast.origQuality = r.QualityLevel
@@ -586,19 +652,38 @@ function Fast.enable(silent)
       setProp(t, "WaterWaveSpeed", 0)
     end
   end)
+  -- objetos novos entram na fila (nada é processado dentro do evento)
   Fast.connection = Workspace.DescendantAdded:Connect(function(d)
-    task.defer(function()
-      if Fast.enabled and Fast.token == token then applyFast(d) end
-    end)
+    if Fast.enabled and Fast.token == token then
+      local q = Fast.queue
+      q[#q + 1] = d
+    end
   end)
   task.spawn(function()
-    local n = 0
+    -- fila inicial: tudo que já existe
     for _, root in ipairs({ Lighting, Workspace }) do
-      for _, d in ipairs(root:GetDescendants()) do
-        if not Fast.enabled or Fast.token ~= token then return end
-        applyFast(d)
-        n += 1
-        if n % 300 == 0 then task.wait() end
+      local list = root:GetDescendants()
+      local q = Fast.queue
+      for i = 1, #list do
+        q[#q + 1] = list[i]
+        if i % 5000 == 0 then task.wait() end
+      end
+    end
+    -- worker: lotes pequenos por frame; cede a vez quando o macro está agindo
+    local head = 1
+    while Fast.enabled and Fast.token == token and not UNLOADED do
+      local q = Fast.queue
+      if head > #q then
+        Fast.queue, head = {}, 1
+        task.wait(0.25)
+      else
+        for _ = 1, CONFIG.FastBatch do
+          if head > #q then break end
+          applyFast(q[head])
+          head += 1
+        end
+        task.wait()
+        if Act.busy then task.wait(0.05) end
       end
     end
   end)
@@ -610,6 +695,7 @@ function Fast.disable(silent, keepCfg, noYield)
   Fast.enabled = false
   Fast.restoring = true
   Fast.token += 1
+  Fast.queue = {}
   if Fast.connection then pcall(function() Fast.connection:Disconnect() end); Fast.connection = nil end
   local orig = Fast.originals
   Fast.originals = setmetatable({}, { __mode = "k" })
@@ -769,6 +855,7 @@ function Wave.set(n)
   Wave.current = n
   Wave.startClock = os.clock()
   log("wave " .. n)
+  Wave.bind:Fire(n) -- acorda quem espera a wave
 end
 function Wave.poll()
   if not Match.live() then return end -- sem sinal real do servidor, o "1" da GUI engana
@@ -910,11 +997,13 @@ local function onSpawnTimers(a)
     end
   end
 end
+-- observador de upgrade: o servidor confirmou -> acorda quem espera
 local function onUpgradeQueue(a)
   local e = type(a) == "table" and a[1]
   local id = type(e) == "table" and e.Hash
   if type(id) == "number" then
     Net.upAt[id] = os.clock()
+    Net.upBind:Fire(id)
     Recorder.confirmUp(id)
   end
 end
@@ -957,8 +1046,8 @@ function Net.setupMatch()
   Net.on("TowerAliveStateChanged", onAlive)
 end
 -- ============================================================
---  CASH (dinheiro da partida) — descobre sozinho onde está
---  Serve para retentar na hora em que a grana sobe.
+--  CASH (dinheiro da partida) — descobre sozinho onde está e OBSERVA a mudança.
+--  Quando o valor sobe: Cash.seq += 1 e Cash.bind dispara; quem espera acorda na hora.
 -- ============================================================
 local CASH_WORDS = { "cash", "money", "coin", "dinheiro" }
 local CASH_BAD = { "cost", "price", "shop", "upgrade", "gold", "crystal", "reward" }
@@ -992,11 +1081,13 @@ local function cashNamed(d)
   end
   return hit and not bad
 end
+-- retorna: rótulo, função que lê, sinal de mudança  (ou nil, nil, nil, lista de textos com $)
 function Cash.find()
   local me = LocalPlayer
   for k, v in pairs(me:GetAttributes()) do
     if type(v) == "number" and hasWord(k, CASH_WORDS) then
-      return "atributo do jogador: " .. k, function() return me:GetAttribute(k) end
+      return "atributo do jogador: " .. k, function() return me:GetAttribute(k) end,
+        me:GetAttributeChangedSignal(k)
     end
   end
   for _, d in ipairs(me:GetDescendants()) do
@@ -1004,7 +1095,7 @@ function Cash.find()
       return "valor: " .. d:GetFullName(), function()
         if not d.Parent then error("sumiu") end
         return d.Value
-      end
+      end, d:GetPropertyChangedSignal("Value")
     end
   end
   local pg = me:FindFirstChildOfClass("PlayerGui")
@@ -1017,12 +1108,34 @@ function Cash.find()
         return "texto: " .. d:GetFullName(), function()
           if not d.Parent then error("sumiu") end
           return d.Text
-        end
+        end, d:GetPropertyChangedSignal("Text")
       end
       if t:find("$", 1, true) and #dollars < 6 then dollars[#dollars + 1] = d:GetFullName() .. " = " .. t end
     end
   end
-  return nil, nil, dollars
+  return nil, nil, nil, dollars
+end
+local function cashValue(v)
+  if type(v) == "number" then return v end
+  return parseMoney(v)
+end
+-- chamado a cada mudança da fonte: se SUBIU, avisa quem espera
+function Cash.onChange()
+  if not Cash.getter then return end
+  local ok, raw = pcall(Cash.getter)
+  if not ok then
+    Cash.getter = nil
+    if Cash.conn then pcall(function() Cash.conn:Disconnect() end); Cash.conn = nil end
+    return
+  end
+  local v = cashValue(raw)
+  if not v then return end
+  local prev = Cash.last
+  Cash.last = v
+  if prev and v > prev then
+    Cash.seq += 1
+    Cash.bind:Fire(v)
+  end
 end
 -- scan é caro: só roda a cada 5s até achar
 function Cash.read(noScan)
@@ -1030,7 +1143,7 @@ function Cash.read(noScan)
   if not Cash.getter then
     if noScan or os.clock() - Cash.lastScan < 5 then return nil end
     Cash.lastScan = os.clock()
-    local label, fn, dollars = Cash.find()
+    local label, fn, sig, dollars = Cash.find()
     if not fn then
       if not Cash.warned then
         Cash.warned = true
@@ -1039,29 +1152,40 @@ function Cash.read(noScan)
       end
       return nil
     end
-    Cash.getter, Cash.label = fn, label
+    Cash.getter, Cash.label, Cash.last = fn, label, nil
     log("dinheiro: fonte = " .. label)
+    if sig then
+      Cash.conn = track(sig:Connect(Cash.onChange))
+      log("dinheiro: observador ligado")
+    end
+    Cash.onChange() -- guarda o valor inicial
   end
   local ok, v = pcall(Cash.getter)
-  if not ok then Cash.getter = nil; return nil end
-  if type(v) == "number" then return v end
-  return parseMoney(v)
+  if not ok then
+    Cash.getter = nil
+    if Cash.conn then pcall(function() Cash.conn:Disconnect() end); Cash.conn = nil end
+    return nil
+  end
+  return cashValue(v)
 end
 function Cash.peek() return Cash.read(true) end
--- espera entre tentativas: mínimo curto, e sai na hora que o dinheiro sobe
+-- espera o dinheiro SUBIR (por evento); sai por tempo se não subir
+function Cash.waitRise(maxT)
+  return waitEvent(Cash.bind, maxT)
+end
+-- pausa entre tentativas: mínimo curto, e sai NA HORA em que o dinheiro sobe.
+-- Se já subiu desde o início da tentativa (Cash.mark), não espera mais nada.
 function Cash.pause(maxT)
-  if not Cash.getter then maxT = math.min(maxT, 0.6) end
-  local t0 = os.clock()
-  local before = Cash.read()
+  Cash.read() -- procura/atualiza a fonte
+  local mark = Cash.mark
   task.wait(CONFIG.CashRetryMin)
-  while os.clock() - t0 < maxT and not UNLOADED and not Match.ended do
-    local now = Cash.read()
-    if now then
-      if not before or now < before then before = now
-      elseif now > before then return end
-    end
-    task.wait(0.1)
+  if UNLOADED or Match.ended then return end
+  if not Cash.getter then
+    task.wait(math.max(0, math.min(maxT, 0.6) - CONFIG.CashRetryMin))
+    return
   end
+  if Cash.seq ~= mark then return end
+  Cash.waitRise(math.max(0.05, maxT - CONFIG.CashRetryMin))
 end
 -- ============================================================
 --  SPEED (remote) · AUTO SKIP · LOADOUT · VIP
@@ -1220,7 +1344,7 @@ function Session.add(gold, crystals)
   Cfg.set("sess_crystals", c + (tonumber(crystals) or 0))
 end
 -- ============================================================
---  WEBHOOK — layout dos embeds: Webhook.begin / Webhook.finish
+--  WEBHOOK — o visual do embed se muda em CONFIG.Embed (topo do arquivo)
 --  Textos PT/EN = STRINGS.pt / STRINGS.en (chaves wh*)
 -- ============================================================
 Webhook.matchActive, Webhook.resultSent, Webhook.startedAt = false, false, 0
@@ -1231,7 +1355,11 @@ function Webhook.post(embed)
   local url = Webhook.getUrl()
   local req = request or http_request
   if url == "" or not req then return end
+  local E = CONFIG.Embed
   local payload = { embeds = { embed } }
+  if E.Username ~= "" then payload.username = E.Username end
+  if E.AvatarUrl ~= "" then payload.avatar_url = E.AvatarUrl end
+  if E.Content ~= "" then payload.content = E.Content end
   task.spawn(function()
     local ok, res = pcall(req, {
       Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" },
@@ -1241,6 +1369,27 @@ function Webhook.post(embed)
       wlog("webhook falhou: " .. tostring(ok and res and res.StatusCode or res))
     end
   end)
+end
+-- monta o embed a partir de CONFIG.Embed
+local function buildEmbed(title, color, fields)
+  local E = CONFIG.Embed
+  local e = {
+    title = E.Title .. " — " .. title,
+    color = color,
+    fields = fields,
+    footer = { text = (tostring(E.Footer):gsub("{version}", CONFIG.Version)) },
+  }
+  if E.ShowPlayer then e.description = LocalPlayer.Name end
+  if E.FooterIcon ~= "" then e.footer.icon_url = E.FooterIcon end
+  if E.ThumbnailUrl ~= "" then e.thumbnail = { url = E.ThumbnailUrl } end
+  if E.ImageUrl ~= "" then e.image = { url = E.ImageUrl } end
+  if E.Timestamp then e.timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ") end
+  return e
+end
+local function addField(list, key, name, value)
+  if CONFIG.Embed.Show[key] ~= false then
+    list[#list + 1] = { name = name, value = value, inline = false }
+  end
 end
 function Webhook.guiReward(key)
   local g = pgFind("Interface.GameOverScreen")
@@ -1274,19 +1423,12 @@ function Webhook.begin(macro)
   local okL, accLevel, bpLevel = pcall(Levels.update)
   if not okL then accLevel, bpLevel = nil, nil end
   local sGold, sCrystals = Session.get()
-  Webhook.post({
-    title = "Auto Farm — " .. L("whStart"),
-    description = LocalPlayer.Name,
-    color = 0x5865F2,
-    fields = {
-      { name = L("whOverview"), value = whOverview(macro, accLevel, bpLevel), inline = false },
-      { name = L("whSession"), value = string.format("%s: %s | %s: %s",
-          L("whGold"), fmtNum(sGold), L("whCrystals"), fmtNum(sCrystals)), inline = false },
-      { name = L("whState"), value = L("whInMatch"), inline = false },
-    },
-    footer = { text = "LGM " .. CONFIG.Version },
-    timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-  })
+  local fields = {}
+  addField(fields, "overview", L("whOverview"), whOverview(macro, accLevel, bpLevel))
+  addField(fields, "session", L("whSession"), string.format("%s: %s | %s: %s",
+    L("whGold"), fmtNum(sGold), L("whCrystals"), fmtNum(sCrystals)))
+  addField(fields, "state", L("whState"), L("whInMatch"))
+  Webhook.post(buildEmbed(L("whStart"), CONFIG.Embed.Colors.start, fields))
 end
 function Webhook.finish(macro, result, sure)
   if Webhook.resultSent then return end
@@ -1345,23 +1487,17 @@ function Webhook.finish(macro, result, sure)
   local rewards = string.format("%s: %s | %s: %s | %s: %s",
     L("whGold"), fmtNum(gold), L("whCrystals"), fmtNum(crystals), L("whXP"), fmtNum(xp))
   local totals = string.format("%s: %s | %s: %s", L("whGold"), fmtNum(sGold), L("whCrystals"), fmtNum(sCrystals))
-  local color = 0x5865F2
-  if result == "victory" then color = 0x00E682 elseif result == "defeat" then color = 0xFF3B3B end
-  Webhook.post({
-    title = "Auto Farm — " .. resultTxt,
-    description = me,
-    color = color,
-    fields = {
-      { name = L("whOverview"), value = whOverview(macro, accLevel, bpLevel), inline = false },
-      { name = L("whRewards"), value = rewards, inline = false },
-      { name = L("whSession"), value = totals, inline = false },
-      { name = L("whState"), value = L("whReturning"), inline = false },
-      { name = L("whResult"), value = resultLine, inline = false },
-      { name = L("whTime"), value = timeTxt, inline = false },
-    },
-    footer = { text = "LGM " .. CONFIG.Version },
-    timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-  })
+  local C = CONFIG.Embed.Colors
+  local color = C.neutral
+  if result == "victory" then color = C.win elseif result == "defeat" then color = C.lose end
+  local fields = {}
+  addField(fields, "overview", L("whOverview"), whOverview(macro, accLevel, bpLevel))
+  addField(fields, "rewards", L("whRewards"), rewards)
+  addField(fields, "session", L("whSession"), totals)
+  addField(fields, "state", L("whState"), L("whReturning"))
+  addField(fields, "result", L("whResult"), resultLine)
+  addField(fields, "time", L("whTime"), timeTxt)
+  Webhook.post(buildEmbed(resultTxt, color, fields))
   Webhook.matchActive = false
 end
 -- ============================================================
@@ -1750,6 +1886,7 @@ function Replayer.placeOnce(tw)
   return Act.run(function()
     local startAt = os.clock()
     tw.idAt = 0
+    Cash.mark = Cash.seq
     local entry = Net.pushPending(tw.n)
     local ok, res = Net.invoke("PlaceTower", os.clock(), tw.name, tw.pos, tw.rot or 0)
     if res == nil then
@@ -1777,7 +1914,7 @@ function Replayer.waitId(tw)
   while not tw.id and not abort() and not Match.ended and os.clock() - t0 < 10 do task.wait(0.2) end
   return tw.id ~= nil
 end
--- falhou (sem dinheiro?) -> espera curta e retenta; sai da espera quando o dinheiro sobe
+-- falhou (sem dinheiro?) -> espera o observador de dinheiro e retenta no instante em que sobe
 function Replayer.place(tw, maxWait, halt)
   halt = halt or abort
   local spent, attempt, lastLog = 0, 0, 0
@@ -1795,22 +1932,24 @@ function Replayer.place(tw, maxWait, halt)
   end
   return false
 end
--- confirmação tardia conta como sucesso (não reenvia)
+-- o servidor confirma pelo TowerUpgradeQueueUpdated (observador Net.upBind).
+-- Confirmação tardia conta como sucesso (não reenvia).
 function Replayer.upgradeOnce(tw, path, qty)
-  if not tw.id then return false end
+  if not tw.id then task.wait(0.1); return false end
   if tw.upSentAt and (Net.upAt[tw.id] or 0) >= tw.upSentAt then
     tw.upSentAt = nil
     return true
   end
+  local id = tw.id
   local ok = Act.run(function()
     local t0 = os.clock()
     tw.upSentAt = t0
-    Net.fire("TowerUpgradeRequest", tw.id, path, qty)
-    while os.clock() - t0 < CONFIG.UpgradeConfirmWait do
-      if (Net.upAt[tw.id] or 0) >= t0 then tw.upSentAt = nil; return true end
-      task.wait(0.05)
-    end
-    return false
+    Cash.mark = Cash.seq
+    Net.fire("TowerUpgradeRequest", id, path, qty)
+    local hit = waitEvent(Net.upBind, CONFIG.UpgradeConfirmWait, function(eid) return eid == id end)
+    if not hit and (Net.upAt[id] or 0) < t0 then return false end
+    tw.upSentAt = nil
+    return true
   end)
   if not ok then Cash.pause(CONFIG.CashRetryMax) end
   return ok
@@ -1827,7 +1966,6 @@ function Replayer.upgrade(tw, path, qty, maxWait, halt)
       lastLog = os.clock()
       log(string.format("upgrade da torre %d sem confirmação (tentativa %d) — esperando dinheiro", tw.n, attempt))
     end
-    task.wait(0.1)
     spent = spent + (os.clock() - a)
     if spent > maxWait then return false end
   end
@@ -1938,10 +2076,10 @@ function Replayer.runEvents(macro)
   local total = #macro.events
   for i, ev in ipairs(macro.events) do
     if abort() or Match.ended then return end
-    -- a wave sempre é respeitada
+    -- a wave sempre é respeitada (observador: acorda no instante em que a wave chega)
     while Wave.current < ev.wave and not abort() and not Match.ended do
       Wave.sync()
-      task.wait(0.2)
+      waitEvent(Wave.bind, 0.5)
     end
     -- modo instantâneo: PLACE/UPGRADE não esperam o segundo gravado, só o dinheiro
     local instant = CONFIG.Instant and CONFIG.InstantTypes[ev.type]
@@ -1953,7 +2091,8 @@ function Replayer.runEvents(macro)
       end
     end
     if abort() or Match.ended then return end
-    task.wait(rand(CONFIG.JitterMin, CONFIG.JitterMax))
+    -- eventos instantâneos não levam pausa extra (o intervalo entre ações já vem do Act.run)
+    if not instant then task.wait(rand(CONFIG.JitterMin, CONFIG.JitterMax)) end
     if abort() or Match.ended then return end
     log(string.format("evento %d/%d: %s (wave %d)%s", i, total, ev.type, ev.wave, instant and " [instantâneo]" or ""))
     Replayer.runGuarded(ev)
@@ -2211,10 +2350,13 @@ function Replayer.stop(keepResume)
   Gui.updateRows()
 end
 -- ============================================================
---  HUMANIZER (WASD de vez em quando durante o replay)
+--  HUMANIZER — durante o replay: W/A/S/D quase contínuo + mouse passeando
+--  DENTRO da janela do Roblox (nunca a menos de MouseMargin px da borda).
+--  Só roda com o Roblox em foco, e para quando o macro está agindo (teclas).
 -- ============================================================
 Human.enabled = true
 Human.held = {}
+Human.focused = true
 Human.DIRS = {
   W = { Enum.KeyCode.W, Vector3.new(0, 0, -1), "S" },
   S = { Enum.KeyCode.S, Vector3.new(0, 0, 1), "W" },
@@ -2223,6 +2365,7 @@ Human.DIRS = {
 }
 Human.NAMES = { "W", "A", "S", "D" }
 pcall(function() Human.vim = game:GetService("VirtualInputManager") end)
+Human.canMouse = (mousemoverel ~= nil) or (Human.vim ~= nil)
 function Human.key(kc, down)
   if Human.vim then
     local ok = pcall(function() Human.vim:SendKeyEvent(down, kc, false, game) end)
@@ -2237,57 +2380,163 @@ function Human.releaseAll()
   for n in pairs(Human.held) do pcall(Human.key, Human.DIRS[n][1], false) end
   Human.held = {}
 end
+-- condições para mexer teclado/mouse
+function Human.canRun()
+  if UNLOADED or Recorder.active or not Replayer.active or Replayer.stopFlag or Match.ended then return false end
+  if not IN_MATCH and not CONFIG.MoveInLobby then return false end
+  if not Human.focused or UIS:GetFocusedTextBox() then return false end
+  -- se o executor sabe se o Roblox é a janela ativa, respeita (não mexe o mouse em outro programa)
+  local act = isrbxactive or iswindowactive
+  if act then
+    local ok, v = pcall(act)
+    if ok and v == false then return false end
+  end
+  return true
+end
+-- segura as teclas por 'dur' segundos; sai antes se o macro precisar agir
 function Human.hold(names, dur)
   local ch = LocalPlayer.Character
   local h = ch and ch:FindFirstChildOfClass("Humanoid")
-  if not h or h.Health <= 0 then return end
-  local viaKeys = true
+  if not h or h.Health <= 0 then task.wait(0.5); return end
+  local pressed, soft, vec = {}, false, Vector3.zero
   for _, n in ipairs(names) do
-    if Human.key(Human.DIRS[n][1], true) then Human.held[n] = true else viaKeys = false end
+    if Human.key(Human.DIRS[n][1], true) then
+      Human.held[n] = true
+      pressed[#pressed + 1] = n
+    else -- sem input virtual: move o Humanoid direto
+      soft = true
+      vec = vec + Human.DIRS[n][2]
+    end
   end
   local t0 = os.clock()
-  while os.clock() - t0 < dur and not UNLOADED do
-    if not viaKeys then -- sem input virtual: move o Humanoid direto
-      local v = Vector3.zero
-      for _, n in ipairs(names) do v = v + Human.DIRS[n][2] end
-      pcall(function() h:Move(v, true) end)
-    end
+  while os.clock() - t0 < dur and Human.canRun() and not Act.busy do
+    if soft then pcall(function() h:Move(vec, true) end) end
     task.wait()
   end
-  for _, n in ipairs(names) do
-    if Human.held[n] then Human.key(Human.DIRS[n][1], false); Human.held[n] = nil end
+  for _, n in ipairs(pressed) do
+    Human.key(Human.DIRS[n][1], false)
+    Human.held[n] = nil
   end
-  if not viaKeys then pcall(function() h:Move(Vector3.zero, true) end) end
+  if soft then pcall(function() h:Move(Vector3.zero, true) end) end
 end
-function Human.step()
+-- escolhe a próxima direção; se estiver longe do ponto inicial, volta pelo caminho contrário
+function Human.pickStep(prev)
+  local ch = LocalPlayer.Character
+  local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+  if hrp then
+    if not Human.home or Human.homeChar ~= ch then Human.home, Human.homeChar = hrp.Position, ch end
+    if prev and (hrp.Position - Human.home).Magnitude > CONFIG.MoveRadius then
+      local back = {}
+      for i, n in ipairs(prev) do back[i] = Human.DIRS[n][3] end
+      return back
+    end
+  end
   local a = Human.NAMES[math.random(1, 4)]
+  if prev then
+    if math.random() < 0.4 then
+      a = Human.DIRS[prev[1]][3] -- volta
+    elseif a == prev[1] then
+      a = Human.NAMES[(table.find(Human.NAMES, a) % 4) + 1]
+    end
+  end
   local names = { a }
   if math.random() < 0.25 then -- às vezes duas teclas (diagonal)
     if a == "W" or a == "S" then names[2] = math.random() < 0.5 and "A" or "D"
     else names[2] = math.random() < 0.5 and "W" or "S" end
   end
-  local dur = rand(0.15, 0.7)
-  Human.hold(names, dur)
-  if math.random() < 0.6 then -- na maioria das vezes volta perto do lugar
-    task.wait(rand(0.2, 0.8))
-    local back = {}
-    for i, n in ipairs(names) do back[i] = Human.DIRS[n][3] end
-    Human.hold(back, dur)
+  return names
+end
+function Human.walkLoop()
+  local prev
+  while not UNLOADED do
+    if not Human.canRun() then
+      Human.releaseAll()
+      prev = nil
+      task.wait(0.5)
+    elseif Act.busy then
+      task.wait(0.05) -- o macro está agindo: não segura tecla
+    else
+      local names = Human.pickStep(prev)
+      prev = names
+      local ok, err = pcall(Human.hold, names, rand(CONFIG.MoveHoldMin, CONFIG.MoveHoldMax))
+      if not ok then wlog("movimento: " .. tostring(err)); Human.releaseAll(); task.wait(1) end
+      task.wait(math.max(rand(0, CONFIG.MoveIdleMax), 0.03))
+    end
+  end
+end
+-- limites do cursor dentro da janela: minX, minY, maxX, maxY
+-- (o Y começa 40px mais abaixo para fugir da barra superior do Roblox)
+function Human.mouseBounds()
+  local vp = viewport()
+  local m = CONFIG.MouseMargin
+  return m, m + 40, vp.X - m, vp.Y - m
+end
+local function trunc(x) return x >= 0 and math.floor(x) or math.ceil(x) end
+function Human.moveCursor(dx, dy, cur)
+  if mousemoverel then return (pcall(mousemoverel, dx, dy)) end
+  if Human.vim then
+    return (pcall(function() Human.vim:SendMouseMoveEvent(cur.X + dx, cur.Y + dy, game) end))
+  end
+  return false
+end
+-- anda até (tx, ty) lendo a posição REAL do cursor a cada frame;
+-- cada passo é travado para o cursor nunca sair da caixa segura
+function Human.mouseTo(tx, ty, maxT)
+  local x0, y0, x1, y1 = Human.mouseBounds()
+  tx, ty = clamp(tx, x0, x1), clamp(ty, y0, y1)
+  local k = rand(0.05, 0.16) -- quanto menor, mais lento o deslizar
+  local t0 = os.clock()
+  while os.clock() - t0 < maxT and Human.canRun() do
+    local cur = UIS:GetMouseLocation()
+    local rx, ry = tx - cur.X, ty - cur.Y
+    if math.abs(rx) < 3 and math.abs(ry) < 3 then return true end
+    local dx = trunc(rx * k)
+    local dy = trunc(ry * k)
+    if dx == 0 and math.abs(rx) >= 3 then dx = rx > 0 and 2 or -2 end
+    if dy == 0 and math.abs(ry) >= 3 then dy = ry > 0 and 2 or -2 end
+    dx = dx + math.random(-1, 1) -- tremor leve
+    dy = dy + math.random(-1, 1)
+    dx = trunc(clamp(dx, x0 - cur.X, x1 - cur.X))
+    dy = trunc(clamp(dy, y0 - cur.Y, y1 - cur.Y))
+    if dx ~= 0 or dy ~= 0 then
+      if not Human.moveCursor(dx, dy, cur) then return false end
+    end
+    task.wait()
+  end
+  return false
+end
+function Human.mouseWander()
+  local x0, y0, x1, y1 = Human.mouseBounds()
+  if x1 <= x0 or y1 <= y0 then task.wait(1); return end
+  local cur = UIS:GetMouseLocation()
+  local tx = clamp(cur.X + rand(-300, 300), x0, x1)
+  local ty = clamp(cur.Y + rand(-200, 200), y0, y1)
+  if math.random() < 0.2 then tx, ty = rand(x0, x1), rand(y0, y1) end -- às vezes cruza a tela toda
+  Human.mouseTo(tx, ty, 3)
+  task.wait(rand(0.1, CONFIG.MousePauseMax))
+end
+function Human.mouseLoop()
+  if CONFIG.MoveMouse and not Human.canMouse then
+    log("mouse: executor sem mousemoverel/VirtualInputManager — só as teclas vão mexer")
+  end
+  while not UNLOADED do
+    if CONFIG.MoveMouse and Human.canMouse and Human.canRun() then
+      local ok, err = pcall(Human.mouseWander)
+      if not ok then wlog("mouse: " .. tostring(err)); task.wait(1) end
+    else
+      task.wait(0.5)
+    end
   end
 end
 function Human.start()
   if not Human.enabled then return end
-  task.spawn(function()
-    task.wait(rand(15, 30))
-    while not UNLOADED do
-      task.wait(rand(25, 75))
-      if UNLOADED then break end
-      if Replayer.active and not Replayer.stopFlag and not Recorder.active and not UIS:GetFocusedTextBox() then
-        local ok, err = pcall(Human.step)
-        if not ok then wlog("movimento: " .. tostring(err)) end
-      end
-    end
-  end)
+  track(UIS.WindowFocused:Connect(function() Human.focused = true end))
+  track(UIS.WindowFocusReleased:Connect(function()
+    Human.focused = false
+    Human.releaseAll()
+  end))
+  task.spawn(function() task.wait(rand(3, 8)); Human.walkLoop() end)
+  task.spawn(function() task.wait(rand(4, 9)); Human.mouseLoop() end)
 end
 -- ============================================================
 --  GUI
@@ -2501,7 +2750,8 @@ function Gui.build()
     TextXAlignment = Enum.TextXAlignment.Center, Text = Lang.t("footer"),
   }, root)
   -- botão "L": aparece só com a janela minimizada; arraste para mover, clique para reabrir
-  local BTN = 26
+  -- o tamanho vem de CONFIG.LButtonSize
+  local BTN = math.max(20, math.floor(CONFIG.LButtonSize))
   local function clampBtn(x, y)
     local vp = viewport()
     return clamp(x, 0, math.max(0, vp.X - BTN)), clamp(y, 0, math.max(0, vp.Y - BTN))
@@ -2512,11 +2762,12 @@ function Gui.build()
   bx, by = clampBtn(bx, by)
   local restore = mk("TextButton", {
     Name = "Restore", Position = UDim2.new(0, bx, 0, by), Size = UDim2.new(0, BTN, 0, BTN),
-    BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.15, BorderSizePixel = 0, AutoButtonColor = false,
-    Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = THEME.accent, Text = "L", Visible = false, ZIndex = 10,
+    BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.1, BorderSizePixel = 0, AutoButtonColor = false,
+    Font = Enum.Font.GothamBold, TextSize = math.floor(BTN * 0.5), TextColor3 = THEME.accent, Text = "L",
+    Visible = false, ZIndex = 10,
   }, sg)
-  corner(restore, 6)
-  mk("UIStroke", { Color = THEME.border, Thickness = 1 }, restore)
+  corner(restore, math.floor(BTN * 0.25))
+  mk("UIStroke", { Color = THEME.accent, Thickness = 2, Transparency = 0.4 }, restore)
   Gui.restoreBtn = restore
   makeDraggable(restore, restore, clampBtn, function(moved)
     if moved then
@@ -2832,6 +3083,9 @@ unload = function(clearResume)
   pcall(function() CAS:UnbindAction(HK_NAME) end)
   for _, g in ipairs(GUIS) do pcall(function() g:Destroy() end) end -- toda tela criada, sem sobrar órfã
   GUIS = {}
+  pcall(function() Wave.bind:Destroy() end)
+  pcall(function() Cash.bind:Destroy() end)
+  pcall(function() Net.upBind:Destroy() end)
   G.TDX_UNLOAD = nil
 end
 G.TDX_UNLOAD = function() unload(false) end
@@ -2864,7 +3118,7 @@ local function init()
         task.wait(2)
       end
     end)
-    -- procura de onde ler o dinheiro (log: "dinheiro: fonte = ...")
+    -- procura de onde ler o dinheiro e liga o observador (log: "dinheiro: fonte = ...")
     task.spawn(function()
       task.wait(4)
       for _ = 1, 24 do
@@ -2883,8 +3137,13 @@ local function init()
       end
     end)
   end
+  -- Modo Leve liga com atraso: não disputa processamento com a entrada na partida / votação
   if Cfg.get("fastmode", "off") == "on" then
-    task.defer(function() Fast.enable(true); Gui.refresh(true) end)
+    task.delay(6, function()
+      if UNLOADED then return end
+      Fast.enable(true)
+      Gui.refresh(true)
+    end)
   end
   local resumeName = (Cfg.get("replay_on", "off") == "on") and Cfg.get("replay_macro", "") or ""
   local resuming = resumeName ~= "" and Store.read(resumeName) ~= nil
