@@ -3542,3 +3542,82 @@ do
     end
   end)
 end
+-- [FIX11] RightCtrl que sempre volta + botão de emergência
+do
+  local UIS = game:GetService("UserInputService")
+  local RS = game:GetService("RunService")
+
+  if type(toggleMinimize) ~= "function" or type(Gui) ~= "table" then
+    log("FIX11: toggleMinimize/Gui fora de alcance — cole este bloco no fim do arquivo")
+  else
+    -- limpa o que uma execução anterior deixou
+    local velho = G.LGM_RC
+    if velho then
+      for _, c in ipairs(velho.conns) do pcall(function() c:Disconnect() end) end
+      if velho.gui then pcall(function() velho.gui:Destroy() end) end
+    end
+    local est = { conns = {} }
+    G.LGM_RC = est
+
+    -- conta quantas vezes o toggle é chamado por tecla (diagnóstico)
+    local chamadas = 0
+    local tmOrig = toggleMinimize
+    toggleMinimize = function(...)
+      chamadas += 1
+      return tmOrig(...)
+    end
+
+    -- estado de minimizado no frame anterior (= antes dos handlers da tecla)
+    local antes = Gui.minimized
+    table.insert(est.conns, RS.Heartbeat:Connect(function() antes = Gui.minimized end))
+
+    table.insert(est.conns, UIS.InputBegan:Connect(function(input)
+      if input.KeyCode ~= Enum.KeyCode.RightControl then return end
+      local ant = antes
+      chamadas = 0
+      task.delay(0.15, function()
+        local n = chamadas
+        if Gui.minimized ~= ant then
+          log("RightCtrl: ok (handler original, " .. n .. " chamada)")
+        else
+          log("RightCtrl: handler original não resolveu (" .. n .. " chamada(s)) — forçando")
+          toggleMinimize()
+        end
+      end)
+    end))
+
+    -- botão de emergência
+    local okp, pai = pcall(function() return (gethui and gethui()) or game:GetService("CoreGui") end)
+    if not okp or not pai then pai = LocalPlayer:FindFirstChildOfClass("PlayerGui") end
+    local sg = Instance.new("ScreenGui")
+    sg.Name = tostring(math.random(100000000, 900000000))
+    sg.ResetOnSpawn = false
+    sg.DisplayOrder = 999999
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(26, 26)
+    b.Position = UDim2.new(0, 6, 0.5, 0)
+    b.BackgroundColor3 = Color3.new(0, 0, 0)
+    b.BackgroundTransparency = 0.25
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 14
+    b.Text = "L"
+    b.Visible = false
+    b.Parent = sg
+    local uc = Instance.new("UICorner")
+    uc.CornerRadius = UDim.new(0, 6)
+    uc.Parent = b
+    sg.Parent = pai
+    est.gui = sg
+
+    b.MouseButton1Click:Connect(function()
+      if Gui.minimized then toggleMinimize() end
+    end)
+    task.spawn(function()
+      while G.LGM_RC == est do
+        b.Visible = Gui.minimized and true or false
+        task.wait(0.25)
+      end
+    end)
+  end
+end
