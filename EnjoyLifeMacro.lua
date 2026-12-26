@@ -2759,5 +2759,35 @@ local function init()
   end)
   Toast.show(Lang.t("loaded"), 4.5, true)
 end
+-- auto skip: a gravação começa sempre com ele desligado
+do
+  local startOld = Recorder.start
+  function Recorder.start()
+    local jaGravava = Recorder.active
+    startOld()
+    if Recorder.active and not jaGravava then
+      AutoSkip.set(false)
+      Recorder.skipFirst = true -- já sabemos que começou desligado
+    end
+  end
+end
 
+-- lobby: espera o nível do passe antes de iniciar a partida (máximo 20s)
+function Replayer.cycle(macro)
+  if IN_LOBBY then
+    Toast.show(Lang.t("lobbyStart"), 3)
+    local t0 = os.clock()
+    while not Levels.readPass() and os.clock() - t0 < 20 and not abort() do task.wait(0.5) end
+    if abort() then return end
+    pcall(Levels.update)
+    Loadout.apply(macro)
+    task.wait(0.8)
+    Lobby.start(macro)
+  elseif IN_MATCH then
+    Replayer.matchRun(macro)
+  else
+    Toast.show(Lang.t("badPlace"), 5)
+    Replayer.stop()
+  end
+end
 init() -- única chamada
