@@ -2950,4 +2950,287 @@ do
     return ok
   end
 end
+-- ============================================================
+--  [FIX4] votação · webhook · replay
+-- ============================================================
+do
+  log("build: fix4")
+
+  STRINGS.pt.whStart, STRINGS.pt.whInMatch = "Início da Partida", "Em partida"
+  STRINGS.en.whStart, STRINGS.en.whInMatch = "Match Start", "In match"
+  CONFIG.UpgradeConfirmWait = 5
+
+  -- 1) "partida começou de verdade": só vale sinal real do servidor.
+  --    (o texto "1" da GUI durante a votação enganava o script e ele pulava a votação)
+  Match.assumed = false
+  function Match.live()
+    if Match.assumed then return true end
+    if (Wave.lastWSC or 0) > 0 then return true end
+    return false
+  end
+  local pollOld = Wave.poll
+  function Wave.poll()
+    if not Match.live() then return end
+    return pollOld()
+  end
+  local setupPrev = Net.setupMatch
+  function Net.setupMatch()
+    setupPrev()
+    Net.on("GameStateChanged", function(st) log("estado do jogo:", tostring(st)) end)
+  end
+
+  -- 2) votação com tentativas e confirmação
+  local function voteConfirmed(target)
+    if not target or target == "" or target == "N/A" then return false end
+    local v = Match.vote
+    local m = v and v.PlayerNameToHasOverridenMap
+    return type(m) == "table" and m[LocalPlayer.Name] == true
+  end
+  local function reVote(target)
+    for _, nm in ipairs(Match.optionNames(Match.vote)) do
+      if nm:lower() == target:lower() then target = nm; break end
+    end
+    Net.fire("MapVoteCast", target)
+    task.wait(0.6)
+    Net.fire("MapVoteReady")
+  end
+
+  function Replayer.matchRun(macro)
+    Reg.reset()
+    Replayer.warned = {}
+    Match.assumed = false
+    Match.startEndWatch()
+    local tries = 0
+    if not Match.ended then
+      local target = macro.map
+      local hasTarget = target and target ~= "" and target ~= "N/A"
+      local maxTries = hasTarget and 4 or 1
+      if Match.live() then
+        log("votação pulada: partida já começou (wave " .. tostring(Wave.current) .. ")")
+      else
+        local t0, lastTry = os.clock(), 0
+        while not abort() and not Match.ended and not Match.live() and os.clock() - t0 < 60 do
+          local detected = (Match.vote ~= nil) or Match.voting()
+          if tries < maxTries and (os.clock() - lastTry) >= 6 and not voteConfirmed(target) then
+            if tries == 0 and (detected or os.clock() - t0 > 12) then
+              tries = 1
+              log("votação: tentativa 1 (" .. (detected and "detectada" or "às cegas") .. ")")
+              Match.chooseMap(macro.map)
+              lastTry = os.clock()
+            elseif tries >= 1 and hasTarget and detected then
+              tries += 1
+              log("votação: tentativa " .. tries .. " (detectada)")
+              reVote(target)
+              lastTry = os.clock()
+            end
+          end
+          task.wait(0.25)
+        end
+      end
+      if abort() then return end
+      local t1 = os.clock()
+      while not abort() and not Match.ended and not Match.live() and os.clock() - t1 < 90 do task.wait(0.3) end
+      if abort() then return end
+      if not Match.ended and not Match.live() then
+        Match.assumed = true
+        log("partida assumida como iniciada (sem sinal do servidor)")
+      end
+      if not Match.ended then
+        log("começando | estado: " .. tostring(Match.state) .. " | mapa: " .. tostring(Match.map) .. " | votos: " .. tries)
+        if Match.map and macro.map ~= "N/A" and Match.map:lower() ~= macro.map:lower() then
+          Toast.show(Lang.t("mapFail") .. tostring(Match.map), 5)
+        end
+        if Speed.mode ~= "OFF" then task.spawn(Speed.setMode, Speed.mode) end
+        Replayer.skipOn = false
+        AutoSkip.set(false)
+        local t2 = os.clock()
+        while not abort() and Wave.current < 0 and os.clock() - t2 < 30 do Wave.sync(); task.wait(0.3) end
+        if Wave.current < 0 then Wave.set(0) end
+        while not abort() and not Match.ended and Wave.current < macro.startWave do Wave.sync(); task.wait(0.3) end
+        if abort() then return end
+        Webhook.begin(macro)
+        Replayer.runEvents(macro)
+        log("todos os eventos executados, aguardando o fim da partida")
+        while not abort() and not Match.ended do task.wait(0.5) end
+      end
+    end
+    if abort() then return end
+    Replayer.finishMatch(macro)
+  end
+
+  -- 3) mutex do replay: só libera à força se o dono morreu (antes liberava o de outra tarefa)
+  local function freeIfDead()
+    local h = Act.holder
+    if Act.busy and (h == nil or (type(h) == "thread" and coroutine.status(h) == "dead")) then
+      Act.busy, Act.holder = false, nil
+    end
+  end
+  function Act.run(fn)
+    local guard = 0
+    while Act.busy and guard < 600 do task.wait(0.05); guard += 1 end
+    local me = coroutine.running()
+    Act.busy, Act.holder = true, me
+    local gap = CONFIG.ActGapMin + math.random() * CONFIG.ActGapJitter - (os.clock() - Act.last)
+    if gap > 0 then task.wait(gap) end
+    local ok, res = pcall(fn)
+    Act.last = os.clock()
+    if Act.holder == me then Act.busy, Act.holder = false, nil end
+    if not ok then wlog(tostring(res)); return false end
+    return res
+  end
+  function Replayer.runGuarded(ev)
+    local done = false
+    local th = task.spawn(function()
+      local ok, err = pcall(Replayer.exec, ev)
+      if not ok then wlog("erro no evento " .. tostring(ev.type) .. ": " .. tostring(err)) end
+      done = true
+    end)
+    local t0 = os.clock()
+    while not done do
+      if abort() or Match.ended then
+        pcall(task.cancel, th); freeIfDead()
+        return false
+      end
+      if os.clock() - t0 > CONFIG.EventTimeout then
+        log("evento travado por " .. CONFIG.EventTimeout .. "s (" .. tostring(ev.type) .. ") — cancelado, seguindo")
+        pcall(task.cancel, th); freeIfDead()
+        return false
+      end
+      task.wait(0.1)
+    end
+    return true
+  end
+
+  -- 4) PLACE: se o servidor responde nil mas a torre aparece, NÃO coloca de novo (evita duplicar)
+  function Replayer.placeOnce(tw)
+    return Act.run(function()
+      local startAt = os.clock()
+      tw.idAt = 0
+      local entry = Net.pushPending(tw.n)
+      local ok, res = Net.invoke("PlaceTower", os.clock(), tw.name, tw.pos, tw.rot or 0)
+      if res == nil then
+        local t = os.clock()
+        while os.clock() - t < 3.5 do
+          if tw.idAt >= startAt then ok, res = true, true; break end
+          task.wait(0.1)
+        end
+      end
+      if not (ok and res == true) then
+        Net.dropPending(entry)
+        Replayer.lastPlaceErr = "ok=" .. tostring(ok) .. " res=" .. tostring(res)
+        return false
+      end
+      while os.clock() - startAt < CONFIG.PlaceConfirmWait do
+        if tw.idAt >= startAt then return true end
+        task.wait(0.1)
+      end
+      warnOnce("id", Lang.t("idMissing"), 5)
+      return true
+    end)
+  end
+
+  -- 5) UPGRADE: confirmação tardia conta como sucesso (não reenvia) e espera mais entre falhas
+  function Replayer.upgradeOnce(tw, path, qty)
+    if tw.upSentAt and tw.id and (Net.upAt[tw.id] or 0) >= tw.upSentAt then
+      tw.upSentAt = nil
+      return true
+    end
+    local ok = Act.run(function()
+      local t0 = os.clock()
+      tw.upSentAt = t0
+      Net.fire("TowerUpgradeRequest", tw.id, path, qty)
+      while os.clock() - t0 < CONFIG.UpgradeConfirmWait do
+        if (Net.upAt[tw.id] or 0) >= t0 then tw.upSentAt = nil; return true end
+        task.wait(0.1)
+      end
+      return false
+    end)
+    if not ok and not abort() and not Match.ended then
+      local t = os.clock()
+      local lim = rand(1.5, 3)
+      while os.clock() - t < lim and not abort() and not Match.ended do task.wait(0.25) end
+    end
+    return ok
+  end
+  local upPrev = Replayer.upgrade
+  function Replayer.upgrade(tw, ...)
+    tw.upSentAt = nil
+    return upPrev(tw, ...)
+  end
+
+  -- 6) WEBHOOK: embed de início no mesmo layout do final
+  function Webhook.begin(macro)
+    Webhook.matchActive, Webhook.resultSent, Webhook.startedAt = true, false, os.clock()
+    local L, me = Lang.t, LocalPlayer.Name
+    local okL, accLevel, bpLevel = pcall(Levels.update)
+    if not okL then accLevel, bpLevel = nil, nil end
+    local function v(x)
+      if x == nil or x == "" or x == "N/A" then return "N/A" end
+      return tostring(x)
+    end
+    local sGold, sCrystals = Session.get()
+    local sep = "┃ "
+    local overview = table.concat({
+      sep .. L("whStatus") .. ": " .. (Recorder.active and L("whStRec") or (Replayer.active and L("whStReplay") or L("whStIdle"))),
+      sep .. L("whMode") .. ": " .. v(Match.mode or macro.mode),
+      sep .. L("whMap") .. ": " .. v(Match.map or macro.map),
+      sep .. L("whAccLevel") .. ": " .. (accLevel and tostring(accLevel) or "N/A"),
+      sep .. L("whBpLevel") .. ": " .. (bpLevel and tostring(bpLevel) or "N/A"),
+    }, "\n")
+    Webhook.post({
+      title = "Auto Farm — " .. L("whStart"),
+      description = me,
+      color = 0x5865F2,
+      fields = {
+        { name = L("whOverview"), value = overview, inline = false },
+        { name = L("whSession"), value = string.format("%s: %s | %s: %s",
+            L("whGold"), fmtNum(sGold), L("whCrystals"), fmtNum(sCrystals)), inline = false },
+        { name = L("whState"), value = L("whInMatch"), inline = false },
+      },
+      footer = { text = "LGM " .. CONFIG.Version },
+      timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+    })
+  end
+
+  -- 7) WEBHOOK fim: resultado confirmado por endData.Victory, cristais com bônus,
+  --    0 em vez de N/A na derrota, e envia mesmo se o "início" não chegou a rodar
+  local finOld = Webhook.finish
+  function Webhook.finish(macro, result, sure)
+    local d = Match.endData
+    if type(d) == "table" then
+      pcall(function()
+        if type(d.Victory) == "boolean" then
+          result, sure = (d.Victory and "victory" or "defeat"), true
+        end
+        local me, uid = LocalPlayer.Name, LocalPlayer.UserId
+        local function mine(m)
+          if type(m) ~= "table" then return nil end
+          local x = m[me]
+          if x == nil then x = m[uid] end
+          if x == nil then x = m[tostring(uid)] end
+          return x
+        end
+        if mine(d.PlayerNameToCrystalsMap) ~= nil then
+          d.PlayerNameToBaseCrystalsMap = d.PlayerNameToCrystalsMap
+        end
+        if result == "defeat" then
+          for _, p in ipairs({
+            { "PlayerNameToGoldMap", "gold" },
+            { "PlayerNameToXPMap", "xp" },
+            { "PlayerNameToBaseCrystalsMap", "crystal" },
+          }) do
+            local m = d[p[1]]
+            if m == nil then m = {}; d[p[1]] = m end
+            if type(m) == "table" and mine(m) == nil and Webhook.guiReward(p[2]) == nil then m[me] = 0 end
+          end
+        end
+      end)
+    end
+    if not Webhook.matchActive and not Webhook.resultSent then
+      Webhook.matchActive = true
+      if (Webhook.startedAt or 0) == 0 then Webhook.startedAt = os.clock() end
+    end
+    return finOld(macro, result, sure)
+  end
+end
 init()
