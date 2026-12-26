@@ -1059,11 +1059,22 @@ function Levels.readAccount()
   return validLevel(tonumber(o.Text:match("^%s*(%d+)%s*$")))
 end
 function Levels.readPass()
-  local o = pgFind("GUI.BattlePass.BattlePassDetails.LevelInfo.Current.TextLabel")
-  if not (o and o:IsA("TextLabel")) then return nil end
-  local n = validLevel(tonumber(o.Text:match("^%s*(%d+)%s*$")))
-  if n == 1 and not isVisible(o) then return nil end -- "1" também é o texto padrão do molde
-  return n
+  local base = pgFind("GUI.BattlePass.BattlePassDetails.LevelInfo")
+  if not base then return nil end
+  local c  = base:FindFirstChild("Current")
+  local nx = base:FindFirstChild("Next")
+  local xp = base:FindFirstChild("XP")
+  local cur = c  and c:FindFirstChild("TextLabel")
+  local nxt = nx and nx:FindFirstChild("TextLabel")
+  local xpl = xp and xp:FindFirstChild("TextLabel")
+  if not (cur and cur:IsA("TextLabel")) then return nil end
+
+  -- sinal de que o jogo já preencheu: não é mais texto de molde
+  local pronto = (nxt and nxt:IsA("TextLabel") and nxt.Text:match("^%s*(%d+)%s*$"))
+    or (xpl and xpl:IsA("TextLabel") and xpl.Text:find("/", 1, true))
+  if not pronto then return nil end
+
+  return validLevel(tonumber(cur.Text:match("^%s*(%d+)%s*$")))
 end
 function Levels.update()
   if IN_LOBBY then
