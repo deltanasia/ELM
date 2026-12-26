@@ -1,6 +1,6 @@
 --[[
 =====================================================================
-  LGM 1.0.0  (Madium / PC)
+  EYL 1.0.0  (Madium / PC)
 =====================================================================
 ]]
 local G = getgenv()
@@ -26,8 +26,8 @@ local unload
 local function track(c) CONNECTIONS[#CONNECTIONS + 1] = c; return c end
 -- [FURTIVO] logs só aparecem com DEBUG = true (o jogo pode ler o console via LogService)
 local DEBUG = true
-local function log(...) if DEBUG then print("[LGM]", ...) end end
-local function wlog(...) if DEBUG then warn("[LGM]", ...) end end
+local function log(...) if DEBUG then print("[EYL]", ...) end end
+local function wlog(...) if DEBUG then warn("[EYL]", ...) end end
 local function rand(a, b) return a + math.random() * (b - a) end
 local function viewport()
   local cam = Workspace.CurrentCamera
@@ -171,7 +171,17 @@ local CONFIG = {
   SpeedEnforceInterval = 2,
   SpeedRetryDelay = 6,
   VipGamepassId = 655796534,
-  IgnoredFiles = { "config.txt", "webhook.txt", "proxy.txt", "lang.txt" },
+  MaxPlayHours = 6,            -- 0 = sem limite; passou disso, o replay para no lobby
+  Offsets = {
+    Enabled = true,
+    Max = 0.02,                -- cada offset fica em [-Max, +Max]
+    MinDiff = 0.01,            -- diferença mínima, no mesmo evento, vs as últimas partidas
+    Keep = 3,                  -- partidas guardadas na memória
+    Time = true,               -- offset de tempo (s)
+    Position = true,           -- offset de posição (studs, X e Z) no PLACE
+    File = "TDXMacros/offsets.txt",
+  },
+  IgnoredFiles = { "config.txt", "webhook.txt", "proxy.txt", "lang.txt", "offsets.txt" },
   SpeedOptions = { "0.5x", "OFF", "1.5x" },
   GuiW = 400,
   GuiH = 288,
@@ -197,7 +207,7 @@ local CONFIG = {
     Content = "",              -- texto FORA do embed (ex.: "<@SEU_ID>" para te marcar)
     Title = "Auto Farm",       -- vira "Auto Farm — Vitória", "Auto Farm — Início da Partida"...
     ShowPlayer = true,         -- mostra seu nick abaixo do título
-    Footer = "LGM {version}",  -- {version} vira o número da versão
+    Footer = "EYL {version}",  -- {version} vira o número da versão
     FooterIcon = "",
     ThumbnailUrl = "",         -- imagem pequena no canto
     ImageUrl = "",             -- imagem grande embaixo
@@ -279,7 +289,7 @@ function Cfg.set(k, v) Cfg.data = Cfg.data or {}; Cfg.data[k] = tostring(v); Cfg
 -- ============================================================
 local STRINGS = {
   pt = {
-    title = "LGM " .. CONFIG.Version,
+    title = "EYL " .. CONFIG.Version,
     statusIdle = "PARADO", statusRec = "GRAVANDO", statusReplay = "REPLAY",
     wave = "Wave", speedTitle = "VELOCIDADE",
     fastMode = "Modo Leve", autoReplace = "Auto Replace",
@@ -288,7 +298,7 @@ local STRINGS = {
     macrosTitle = "MACROS",
     footer = "F7 Gravar · F8 Parar · RightCtrl Esconder",
     play = "INICIAR", stopPlay = "PARAR",
-    loaded = "LGM " .. CONFIG.Version .. " carregado",
+    loaded = "EYL " .. CONFIG.Version .. " carregado",
     fastOn = "Modo Leve ON", fastOff = "Modo Leve OFF",
     minimized = "Minimizado — RightCtrl ou botão L para mostrar",
     noMacros = "Nenhum macro salvo",
@@ -313,6 +323,7 @@ local STRINGS = {
     unknownTower = "Torres desconhecidas ignoradas: grave desde o início",
     overrideFail = "MapOverride recusado — usando re-roll",
     replayError = "Replay parou por erros repetidos (veja o console)",
+    maxPlay = "Limite de %sh atingido — replay parado",
     whWin = "Vitória", whLose = "Derrota", whEnd = "Fim da partida",
     whOverview = "Visão Geral",
     whStatus = "Status", whMode = "Modo", whMap = "Mapa",
@@ -327,7 +338,7 @@ local STRINGS = {
     whStart = "Início da Partida", whInMatch = "Em partida",
   },
   en = {
-    title = "LGM " .. CONFIG.Version,
+    title = "EYL " .. CONFIG.Version,
     statusIdle = "IDLE", statusRec = "RECORDING", statusReplay = "REPLAY",
     wave = "Wave", speedTitle = "SPEED",
     fastMode = "Fast Mode", autoReplace = "Auto Replace",
@@ -336,7 +347,7 @@ local STRINGS = {
     macrosTitle = "MACROS",
     footer = "F7 Record · F8 Stop · RightCtrl Hide",
     play = "PLAY", stopPlay = "STOP",
-    loaded = "LGM " .. CONFIG.Version .. " loaded",
+    loaded = "EYL " .. CONFIG.Version .. " loaded",
     fastOn = "Fast Mode ON", fastOff = "Fast Mode OFF",
     minimized = "Minimized — RightCtrl or the L button to show",
     noMacros = "No saved macros",
@@ -361,6 +372,7 @@ local STRINGS = {
     unknownTower = "Unknown towers ignored: record from the start",
     overrideFail = "MapOverride refused — using re-roll",
     replayError = "Replay stopped after repeated errors (see console)",
+    maxPlay = "%sh limit reached — replay stopped",
     whWin = "Victory", whLose = "Defeat", whEnd = "Match End",
     whOverview = "Tower Overview",
     whStatus = "Status", whMode = "Mode", whMap = "Map",
@@ -419,7 +431,7 @@ function Store.read(name)
 end
 function Store.serialize(macro)
   local lines = {}
-  lines[#lines + 1] = "# LGM " .. CONFIG.Version
+  lines[#lines + 1] = "# EYL " .. CONFIG.Version
   lines[#lines + 1] = "# Engine=2"
   lines[#lines + 1] = "# Map=" .. (macro.map or "N/A")
   lines[#lines + 1] = "# Mode=" .. (macro.mode or "N/A")
@@ -1655,8 +1667,15 @@ function Recorder.add(typ, data)
   Recorder.events[#Recorder.events + 1] = ev
   return ev
 end
-Recorder.handlers.PlaceTower = function(_, name, pos, rot)
+Recorder.handlers.PlaceTower = function(stamp, name, pos, rot)
   if type(name) ~= "string" or typeof(pos) ~= "Vector3" then return end
+  if (Recorder.stampLogs or 0) < 3 then
+    Recorder.stampLogs = (Recorder.stampLogs or 0) + 1
+    -- sem ':' aqui: estamos dentro do hook de __namecall
+    local okT, srv = pcall(function() return Workspace.GetServerTimeNow(Workspace) end)
+    log(string.format("PlaceTower arg1 = %s (%s) | os.time=%d | os.clock=%.1f | servidor=%s",
+      tostring(stamp), typeof(stamp), os.time(), os.clock(), okT and string.format("%.1f", srv) or "?"))
+  end
   local n = Reg.nextNum
   Reg.nextNum = n + 1
   local ev = Recorder.add("PLACE", string.format("%d,%s,%.4f,%.4f,%.4f,%s,%s", n, name, pos.X, pos.Y, pos.Z, tostring(rot or 0), fmtMult()))
@@ -1872,6 +1891,130 @@ end
 -- ============================================================
 --  REPLAYER
 -- ============================================================
+-- ============================================================
+--  PLACE STAMP · LIMITE DE JOGO · OFFSETS
+-- ============================================================
+local function placeStamp() return os.time() end -- arg 1 do PlaceTower (hora do SO)
+
+local function playLimitHit()
+  local lim = (tonumber(CONFIG.MaxPlayHours) or 0) * 3600
+  local since = tonumber(Cfg.get("play_since", ""))
+  return lim > 0 and since ~= nil and (os.time() - since) >= lim
+end
+
+-- Offsets: um valor por evento e por partida, em [-Max, +Max], a >= MinDiff dos
+-- valores do mesmo evento nas últimas partidas (mais recente primeiro).
+-- Se não der para respeitar todas, abandona as mais antigas; a última é sempre respeitada.
+-- O histórico fica em disco porque o script recarrega a cada teleporte.
+local Offsets = { cur = nil }
+local function round5(v) return math.floor(v * 1e5 + 0.5) / 1e5 end
+local function pickOffset(prev, R, minDiff)
+  for use = #prev, 0, -1 do
+    local ex = {}
+    for i = 1, use do ex[i] = { prev[i] - minDiff, prev[i] + minDiff } end
+    table.sort(ex, function(a, b) return a[1] < b[1] end)
+    local free, cur = {}, -R
+    for _, iv in ipairs(ex) do
+      if cur >= R then break end
+      if iv[1] > cur then free[#free + 1] = { cur, math.min(iv[1], R) } end
+      if iv[2] > cur then cur = iv[2] end
+    end
+    if cur < R then free[#free + 1] = { cur, R } end
+    local total = 0
+    for _, f in ipairs(free) do total = total + (f[2] - f[1]) end
+    if total > 1e-4 then
+      local r = math.random() * total
+      for _, f in ipairs(free) do
+        local w = f[2] - f[1]
+        if r <= w then return f[1] + r end
+        r = r - w
+      end
+      return free[#free][2]
+    end
+  end
+  return rand(-R, R)
+end
+function Offsets.loadAll()
+  local raw
+  if HAS_FS then
+    if isfile(CONFIG.Offsets.File) then
+      local ok, c = pcall(readfile, CONFIG.Offsets.File)
+      if ok then raw = c end
+    end
+  else
+    raw = G.EYL_OFFSETS
+  end
+  if type(raw) ~= "string" or raw == "" then return {} end
+  local ok, data = pcall(function() return HttpService:JSONDecode(raw) end)
+  if ok and type(data) == "table" then return data end
+  return {}
+end
+function Offsets.saveAll(all)
+  local ok, raw = pcall(function() return HttpService:JSONEncode(all) end)
+  if not ok then return end
+  if HAS_FS then
+    if not isfolder(CONFIG.SaveFolder) then pcall(makefolder, CONFIG.SaveFolder) end
+    pcall(writefile, CONFIG.Offsets.File, raw)
+  else
+    G.EYL_OFFSETS = raw
+  end
+end
+function Offsets.begin(macro)
+  Offsets.cur = nil
+  local O = CONFIG.Offsets
+  if not O.Enabled then return end
+  local events = macro.events or {}
+  local n = #events
+  local key = tostring(macro.name or "?")
+  local all = Offsets.loadAll()
+  local hist = type(all[key]) == "table" and all[key] or {}
+  -- mesmo servidor (script recarregado no meio da partida): reaproveita os offsets
+  local last = hist[1]
+  if type(last) == "table" and game.JobId ~= "" and last.job == game.JobId
+    and type(last.t) == "table" and #last.t == n then
+    Offsets.cur = last
+    log("offsets: reaproveitando os desta partida")
+    return
+  end
+  local valid = {}
+  for _, h in ipairs(hist) do
+    if type(h) == "table" and type(h.t) == "table" and type(h.px) == "table" and type(h.pz) == "table"
+      and #h.t == n and #h.px == n and #h.pz == n then
+      valid[#valid + 1] = h
+    end
+  end
+  local R, md = O.Max, O.MinDiff + 1e-4
+  local function sample(field, i)
+    local prev = {}
+    for _, h in ipairs(valid) do prev[#prev + 1] = tonumber(h[field][i]) or 0 end
+    return round5(pickOffset(prev, R, md))
+  end
+  local entry = { job = game.JobId, t = {}, px = {}, pz = {} }
+  for i = 1, n do
+    entry.t[i] = O.Time and sample("t", i) or 0
+    if O.Position and events[i].type == "PLACE" then
+      entry.px[i], entry.pz[i] = sample("px", i), sample("pz", i)
+    else
+      entry.px[i], entry.pz[i] = 0, 0
+    end
+  end
+  table.insert(hist, 1, entry)
+  while #hist > math.max(1, O.Keep) do table.remove(hist) end
+  all[key] = hist
+  Offsets.saveAll(all)
+  Offsets.cur = entry
+  log(string.format("offsets: partida registrada | histórico=%d comparadas=%d | ±%.3f, mín %.3f",
+    #hist, #valid, R, O.MinDiff))
+end
+function Offsets.time(i)
+  local c = Offsets.cur
+  return c and tonumber(c.t[i]) or 0
+end
+function Offsets.pos(i)
+  local c = Offsets.cur
+  if not c then return 0, 0 end
+  return tonumber(c.px[i]) or 0, tonumber(c.pz[i]) or 0
+end
 Replayer.warned, Replayer.skipOn = {}, false
 local function warnOnce(key, msg, dur)
   if Replayer.warned[key] then return end
@@ -1888,7 +2031,7 @@ function Replayer.placeOnce(tw)
     tw.idAt = 0
     Cash.mark = Cash.seq
     local entry = Net.pushPending(tw.n)
-    local ok, res = Net.invoke("PlaceTower", os.clock(), tw.name, tw.pos, tw.rot or 0)
+    local ok, res = Net.invoke("PlaceTower", placeStamp(), tw.name, tw.pos, tw.rot or 0)
     if res == nil then
       local t = os.clock()
       while os.clock() - t < 3.5 do
@@ -2012,7 +2155,8 @@ function Replayer.exec(ev)
   if typ == "PLACE" then
     local n, x, y, z = tonumber(f[1]), tonumber(f[3]), tonumber(f[4]), tonumber(f[5])
     if not (n and f[2] and x and y and z) then log("PLACE inválido no macro, ignorado"); return end
-    local tw = { n = n, name = f[2], pos = Vector3.new(x, y, z), rot = tonumber(f[6]) or 0, ups = {}, alive = false }
+    local dx, dz = Offsets.pos(ev.idx or 0)
+    local tw = { n = n, name = f[2], pos = Vector3.new(x + dx, y, z + dz), rot = tonumber(f[6]) or 0, ups = {}, alive = false }
     Reg.add(tw)
     if Replayer.place(tw, CONFIG.PlaceMaxWait) then tw.alive = true
     elseif not abort() then Toast.show(Lang.t("placeFail") .. tw.name, 3) end
@@ -2074,6 +2218,7 @@ function Replayer.runGuarded(ev)
 end
 function Replayer.runEvents(macro)
   local total = #macro.events
+  local O = CONFIG.Offsets
   for i, ev in ipairs(macro.events) do
     if abort() or Match.ended then return end
     -- a wave sempre é respeitada (observador: acorda no instante em que a wave chega)
@@ -2081,20 +2226,24 @@ function Replayer.runEvents(macro)
       Wave.sync()
       waitEvent(Wave.bind, 0.5)
     end
-    -- modo instantâneo: PLACE/UPGRADE não esperam o segundo gravado, só o dinheiro
     local instant = CONFIG.Instant and CONFIG.InstantTypes[ev.type]
+    local off = Offsets.time(i)
     if not instant then
       while not abort() and not Match.ended and Wave.current == ev.wave do
-        local need = ev.t * (ev.mult or 1) / math.max(Speed.mult or 1, 0.1)
+        local need = ev.t * (ev.mult or 1) / math.max(Speed.mult or 1, 0.1) + off
         if os.clock() - Wave.startClock >= need then break end
         task.wait(0.05)
       end
     end
     if abort() or Match.ended then return end
-    -- eventos instantâneos não levam pausa extra (o intervalo entre ações já vem do Act.run)
-    if not instant then task.wait(rand(CONFIG.JitterMin, CONFIG.JitterMax)) end
+    if not instant then
+      task.wait(rand(CONFIG.JitterMin, CONFIG.JitterMax))
+    elseif O.Enabled and O.Time then
+      task.wait(math.max(0, off + O.Max)) -- instantâneo não pode adiantar: desloca a faixa para >= 0
+    end
     if abort() or Match.ended then return end
     log(string.format("evento %d/%d: %s (wave %d)%s", i, total, ev.type, ev.wave, instant and " [instantâneo]" or ""))
+    ev.idx = i
     Replayer.runGuarded(ev)
   end
 end
@@ -2166,6 +2315,8 @@ function Replayer.matchRun(macro)
   Reg.reset()
   Replayer.warned = {}
   Match.assumed = false
+  local okO, errO = pcall(Offsets.begin, macro)
+  if not okO then wlog("offsets: " .. tostring(errO)) end
   local mp = macro.map or "N/A"
   log(string.format("replay na partida | mapa do macro=%s | modo=%s | onda=%s | live=%s | votação visível=%s",
     tostring(mp), tostring(macro.mode), tostring(Wave.current), tostring(Match.live()), tostring(Match.voting())))
@@ -2257,6 +2408,11 @@ end
 -- lobby: espera o passe ser confirmado (máx. 20s) antes de iniciar a partida
 function Replayer.cycle(macro)
   if IN_LOBBY then
+    if playLimitHit() then
+      Toast.show(string.format(Lang.t("maxPlay"), CONFIG.MaxPlayHours), 8)
+      Replayer.stop()
+      return
+    end
     Toast.show(Lang.t("lobbyStart"), 3)
     local t0 = os.clock()
     while not Levels.passReady and os.clock() - t0 < 20 and not abort() do
@@ -2303,6 +2459,7 @@ function Replayer.play(name, resumed)
   Replayer.starting = false
   if not macro then Gui.updateRows(); return end
   if not resumed then Session.reset() end
+  if not resumed or not tonumber(Cfg.get("play_since", "")) then Cfg.set("play_since", os.time()) end
   Replayer.token += 1
   local my = Replayer.token
   Replayer.macro, Replayer.macroName = macro, name
