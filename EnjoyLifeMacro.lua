@@ -2769,4 +2769,186 @@ local function init()
   end)
   Toast.show(Lang.t("loaded"), 4.5)
 end
+-- ============================================================
+--  [FIX3] movimento humano (WASD) · nível do passe · diagnósticos
+-- ============================================================
+do
+  log("build: fix3")
+
+  -- 1) MOVIMENTO: de vez em quando segura W/A/S/D por instantes durante o replay
+  local HUMANIZE = true      -- false desliga
+  local MOVE_MIN, MOVE_MAX = 25, 75   -- segundos entre movimentos (aleatório)
+  local VIM
+  pcall(function() VIM = game:GetService("VirtualInputManager") end)
+  local DIRS = {
+    W = { Enum.KeyCode.W, Vector3.new(0, 0, -1), "S" },
+    S = { Enum.KeyCode.S, Vector3.new(0, 0, 1), "W" },
+    A = { Enum.KeyCode.A, Vector3.new(-1, 0, 0), "D" },
+    D = { Enum.KeyCode.D, Vector3.new(1, 0, 0), "A" },
+  }
+  local NAMES = { "W", "A", "S", "D" }
+  local held = {}
+  local function keyEvent(kc, down)
+    if VIM then
+      local ok = pcall(function() VIM:SendKeyEvent(down, kc, false, game) end)
+      if ok then return true end
+    end
+    local fn = down and keypress or keyrelease
+    if fn then return (pcall(fn, kc.Value)) end
+    return false
+  end
+  local function humanoid()
+    local ch = LocalPlayer.Character
+    local h = ch and ch:FindFirstChildOfClass("Humanoid")
+    if h and h.Health > 0 then return h end
+    return nil
+  end
+  local function hold(names, dur)
+    local h = humanoid()
+    if not h then return end
+    local viaKeys = true
+    for _, n in ipairs(names) do
+      if keyEvent(DIRS[n][1], true) then held[n] = true else viaKeys = false end
+    end
+    local t0 = os.clock()
+    while os.clock() - t0 < dur and not UNLOADED do
+      if not viaKeys then   -- sem input virtual: move o Humanoid direto
+        local v = Vector3.zero
+        for _, n in ipairs(names) do v = v + DIRS[n][2] end
+        pcall(function() h:Move(v, true) end)
+      end
+      task.wait()
+    end
+    for _, n in ipairs(names) do
+      if held[n] then keyEvent(DIRS[n][1], false); held[n] = nil end
+    end
+    if not viaKeys then pcall(function() h:Move(Vector3.zero, true) end) end
+  end
+  local function step()
+    local a = NAMES[math.random(1, 4)]
+    local names = { a }
+    if math.random() < 0.25 then   -- às vezes duas teclas (diagonal)
+      if a == "W" or a == "S" then names[2] = math.random() < 0.5 and "A" or "D"
+      else names[2] = math.random() < 0.5 and "W" or "S" end
+    end
+    local dur = rand(0.15, 0.7)
+    hold(names, dur)
+    if math.random() < 0.6 then    -- na maioria das vezes volta perto do lugar
+      task.wait(rand(0.2, 0.8))
+      local back = {}
+      for i, n in ipairs(names) do back[i] = DIRS[n][3] end
+      hold(back, dur)
+    end
+  end
+  if HUMANIZE then
+    task.spawn(function()
+      task.wait(rand(15, 30))
+      while not UNLOADED do
+        task.wait(rand(MOVE_MIN, MOVE_MAX))
+        if UNLOADED then break end
+        if Replayer.active and not Replayer.stopFlag and not Recorder.active
+          and not UIS:GetFocusedTextBox() then
+          local ok, err = pcall(step)
+          if not ok then wlog("movimento: " .. tostring(err)) end
+        end
+      end
+    end)
+  end
+  local unloadOld = unload
+  unload = function(...)
+    for n in pairs(held) do pcall(keyEvent, DIRS[n][1], false) end
+    held = {}
+    return unloadOld(...)
+  end
+
+  -- 2) NÍVEL: endData não traz nível ("LastPassedWave" estava sendo lido como passe)
+  function Levels.fromEndData() return nil end
+  function Levels.discover()
+    local n = 0
+    local function say(...) n += 1; if n <= 60 then log(...) end end
+    for k, v in pairs(LocalPlayer:GetAttributes()) do say("atributo:", k, tostring(v)) end
+    for _, d in ipairs(LocalPlayer:GetDescendants()) do
+      if d:IsA("ValueBase") then
+        pcall(function() say("valor:", d:GetFullName(), tostring(d.Value)) end)
+      end
+    end
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if pg then
+      for _, d in ipairs(pg:GetDescendants()) do
+        if d:IsA("TextLabel") then
+          local ln = d.Name:lower()
+          if ln:find("level", 1, true) or ln:find("lvl", 1, true) or ln:find("tier", 1, true) then
+            say("gui:", d:GetFullName(), "=", d.Text)
+          end
+        end
+      end
+    end
+  end
+  local updOld, cleaned, discovered = Levels.update, false, false
+  function Levels.update()
+    if not cleaned then
+      cleaned = true
+      if Cfg.get("fix_lvl1", "") ~= "1" then   -- apaga o "28" errado, uma vez só
+        Cfg.set("bp_level", "")
+        Cfg.set("fix_lvl1", "1")
+      end
+    end
+    if DEBUG and IN_LOBBY and not discovered then
+      discovered = true
+      pcall(Levels.discover)
+    end
+    return updOld()
+  end
+
+  -- 3) DIAGNÓSTICO: flag de macro no fim da partida (vale para partida manual também)
+  local setupOld = Net.setupMatch
+  function Net.setupMatch()
+    setupOld()
+    Net.on("GameStateChanged", function(st, data)
+      if st == "EndScreen" and type(data) == "table" then
+        log("macro flag:", dump(data.PlayerNameToMacroFlaggedMap))
+      end
+    end)
+  end
+
+  -- 4) DIAGNÓSTICO: dinheiro e barra de informações (para o futuro "esperar dinheiro")
+  function Match.cash()
+    local bar = pgFind("Interface.GameInfoBar")
+    if not bar then return nil end
+    for _, d in ipairs(bar:GetDescendants()) do
+      if d:IsA("TextLabel") and d.Name:lower():find("cash", 1, true) then
+        local v = numFrom(d.Text)
+        if v then return v end
+      end
+    end
+    return nil
+  end
+  local dumped = false
+  local function dumpBar()
+    if dumped or not DEBUG then return end
+    dumped = true
+    local bar = pgFind("Interface.GameInfoBar")
+    if not bar then log("GameInfoBar não encontrada"); return end
+    local n = 0
+    for _, d in ipairs(bar:GetDescendants()) do
+      if d:IsA("TextLabel") and d.Text ~= "" and n < 40 then
+        n += 1
+        log("barra:", d:GetFullName(), "=", d.Text)
+      end
+    end
+  end
+  local upOld = Replayer.upgrade
+  function Replayer.upgrade(tw, path, qty, maxWait, halt)
+    dumpBar()
+    local t0 = os.clock()
+    local ok = upOld(tw, path, qty, maxWait, halt)
+    local spent = os.clock() - t0
+    if DEBUG and spent > 8 then
+      log(string.format("upgrade torre %d demorou %.0fs (ok=%s) | dinheiro: %s",
+        tw.n, spent, tostring(ok), tostring(Match.cash())))
+    end
+    return ok
+  end
+end
+init()
 init()
