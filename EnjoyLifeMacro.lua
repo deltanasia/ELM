@@ -3233,4 +3233,12 @@ do
     return finOld(macro, result, sure)
   end
 end
+-- [FIX6] janela não inicia minimizada (Madium/PC)
 init()
+task.delay(1.5, function()
+    pcall(function()
+        if Gui and Gui.minimized and Gui.toggleMinimize then
+            Gui.toggleMinimize()
+        end
+    end)
+end)
