@@ -3360,3 +3360,93 @@ do
   end
 end
 init()
+-- [FIX9] toast preso + nível de conta + busca do passe
+do
+  local function sumirToast()
+    local lugares = { game:GetService("CoreGui"), LocalPlayer:FindFirstChildOfClass("PlayerGui") }
+    if gethui then table.insert(lugares, gethui()) end
+    for _, raiz in ipairs(lugares) do
+      pcall(function()
+        for _, d in ipairs(raiz:GetDescendants()) do
+          if d:IsA("TextLabel") and d.Text:find("LGM", 1, true)
+            and (d.Text:find("loaded", 1, true) or d.Text:find("carregado", 1, true)) then
+            local caixa = d.Parent
+            if caixa:IsA("Frame") and #caixa:GetChildren() <= 5
+              and not caixa:FindFirstChildOfClass("UIListLayout") then
+              caixa.Visible = false
+            else
+              d.Visible = false
+            end
+          end
+        end
+      end)
+    end
+  end
+  task.delay(4, sumirToast)
+  task.delay(10, sumirToast)
+
+  -- nível de conta: caminho exato, tirado do seu log
+  local function nivelConta()
+    local o = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    for _, nome in ipairs({ "GUI", "PlayHUD", "XPBar", "LevelBox", "LevelStack", "LevelValue" }) do
+      o = o and o:FindFirstChild(nome)
+    end
+    return o and tonumber((o.Text:gsub("%D", "")))
+  end
+
+  local ultimo
+  local function gravar(n)
+    if not n or n < 1 then return end
+    if Cfg.get("acc_level", "") ~= tostring(n) then Cfg.set("acc_level", tostring(n)) end
+    if n ~= ultimo then
+      ultimo = n
+      log("nível de conta: " .. n)
+    end
+  end
+
+  function Levels.fromGui(bp)
+    if not bp and IN_LOBBY then return nivelConta() end
+    return nil
+  end
+
+  local updAnt = Levels.update
+  function Levels.update(...)
+    local antes = tonumber(Cfg.get("acc_level", ""))
+    local r = updAnt(...)
+    gravar(IN_LOBBY and nivelConta() or antes)
+    return r
+  end
+
+  -- passe: com a tela do Passe aberta, imprime os textos dela
+  local vistos, total, amostra = {}, 0, 0
+  local function verPasse()
+    for _, d in ipairs(LocalPlayer:FindFirstChildOfClass("PlayerGui"):GetDescendants()) do
+      if total >= 50 then return end
+      if d:IsA("TextLabel") and not vistos[d] and d.Text:find("%d") and isVisible(d) then
+        local c = d:GetFullName():lower()
+        if (c:find("pass", 1, true) or c:find("season", 1, true))
+          and not c:find("gift", 1, true) and not c:find("ondemand", 1, true) then
+          local naLista = d:FindFirstAncestorOfClass("ScrollingFrame") ~= nil
+          if not naLista or amostra < 8 then
+            if naLista then amostra += 1 end
+            vistos[d] = true
+            total += 1
+            log("passe?:", d:GetFullName(), "=", d.Text)
+          end
+        end
+      end
+    end
+  end
+
+  if IN_LOBBY then
+    local tok = {}
+    G.LGM_LV = tok -- encerra o loop do FIX8, se você colou
+    task.spawn(function()
+      while G.LGM_LV == tok do
+        task.wait(5)
+        pcall(function() gravar(nivelConta()) end)
+        pcall(verPasse)
+      end
+    end)
+  end
+end
