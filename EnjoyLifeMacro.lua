@@ -112,25 +112,23 @@ local CONFIG = {
   SaveFolder = "TDXMacros",
   ConfigFile = "TDXMacros/config.txt",
   AutoClaimInterval = 40,
-  ReplaceDelay = 3.5,        -- torre comum: espera isso antes de recolocar
+  ReplaceDelay = 3.5,
   ReplaceRetry = 0.5,
-  ReviveWait = 25,           -- torre que REVIVE sozinha: espera isso antes de recolocar
-  RebuildWait = 45,          -- torre que se RECONSTRÓI sozinha: espera isso antes de recolocar
-  -- Nomes exatos das torres (como aparecem no macro). Pode preencher depois.
-  -- Exemplo: ReviveTowers = { "Nome Da Torre" },
+  ReviveWait = 25,
+  RebuildWait = 45,
   ReviveTowers = {},
   RebuildTowers = {},
   PlaceConfirmWait = 4,
-  UpgradeConfirmWait = 3,    -- [REPLAY] era 2 (evita reenviar upgrade já aceito)
-  InvokeTimeout = 10,        -- [REPLAY] InvokeServer sem resposta é abandonado
-  EventTimeout = 300,        -- [REPLAY] evento preso por mais que isso é cancelado
-  ActGapMin = 0.18,          -- [FURTIVO] intervalo mínimo entre ações no servidor
-  ActGapJitter = 0.22,       -- [FURTIVO] + aleatório até isso
-  JitterMin = 0.05,          -- [FURTIVO] atraso aleatório antes de cada evento
+  UpgradeConfirmWait = 3,
+  InvokeTimeout = 10,
+  EventTimeout = 300,
+  ActGapMin = 0.18,
+  ActGapJitter = 0.22,
+  JitterMin = 0.05,
   JitterMax = 0.30,
-  ReadyMaxWait = 40,         -- [READY] limite total da espera de carregamento (nunca trava)
-  ReadySettleLobby = 5,      -- [READY] folga final no lobby depois que tudo parecer pronto
-  ReadySettleMatch = 2,      -- [READY] folga final na partida (a votação tem tempo limitado)
+  ReadyMaxWait = 40,
+  ReadySettleLobby = 5,
+  ReadySettleMatch = 2,
   GuiRefreshInterval = 1,
   SpeedEnforceInterval = 2,
   SpeedRetryDelay = 6,
@@ -161,8 +159,8 @@ local Net, Wave, Match, Reg, Act = {}, { current = -1, startClock = os.clock(), 
 local Fast, AutoSkip, Loadout, Vip = {}, {}, {}, {}
 local Speed = { mode = "OFF", mult = 1, tries = 0, lastTry = 0 }
 local AutoClaim, AutoReplace, Webhook, Lobby, Recorder, Replayer = {}, {}, {}, {}, {}, {}
-local Levels, Session = {}, {}   -- [WEBHOOK]
-local Ready = { doneJob = nil }  -- [READY]
+local Levels, Session = {}, {}
+local Ready = { doneJob = nil }
 local Gui = { refs = {}, macros = {}, rows = {}, minimized = false, macrosOpen = false, userMoved = false, selected = nil }
 -- ============================================================
 --  CFG
@@ -209,15 +207,15 @@ local STRINGS = {
     title = "LGM " .. CONFIG.Version,
     statusIdle = "PARADO", statusRec = "GRAVANDO", statusReplay = "REPLAY",
     wave = "Wave", speedTitle = "VELOCIDADE",
-    fastMode = "Modo Leve", autoClaim = "Auto Claim", autoReplace = "Auto Replace",   -- [PT]
+    fastMode = "Modo Leve", autoClaim = "Auto Claim", autoReplace = "Auto Replace",
     webhookTitle = "WEBHOOK", save = "SALVAR",
     rec = "●  GRAVAR  (F7)", stop = "■  PARAR  (F8)",
     macrosTitle = "MACROS",
     footer = "F7 Gravar · F8 Parar · RightCtrl Esconder",
-    play = "INICIAR", stopPlay = "PARAR",   -- [PT]
+    play = "INICIAR", stopPlay = "PARAR",
     loaded = "LGM " .. CONFIG.Version .. " carregado",
-    fastOn = "Modo Leve ON", fastOff = "Modo Leve OFF",   -- [PT]
-    minimized = "Minimizado — RightCtrl para mostrar a janela",   -- [NOVO]
+    fastOn = "Modo Leve ON", fastOff = "Modo Leve OFF",
+    minimized = "Minimizado — RightCtrl para mostrar a janela",
     noMacros = "Nenhum macro salvo",
     selectMacro = "Selecione um macro primeiro",
     claimLocked = "Auto Claim indisponível por enquanto",
@@ -239,9 +237,8 @@ local STRINGS = {
     placeFail = "Falha ao colocar: ",
     unknownTower = "Torres desconhecidas ignoradas: grave desde o início",
     overrideFail = "MapOverride recusado — usando re-roll",
-    replayError = "Replay parou por erros repetidos (veja o console)",   -- [REPLAY]
-    waitLoad = "Aguardando o jogo carregar…",   -- [READY]
-    -- [WEBHOOK] embed de fim de partida
+    replayError = "Replay parou por erros repetidos (veja o console)",
+    waitLoad = "Aguardando o jogo carregar…",
     whWin = "Vitória", whLose = "Derrota", whEnd = "Fim da partida",
     whOverview = "Visão Geral",
     whStatus = "Status", whMode = "Modo", whMap = "Mapa",
@@ -266,7 +263,7 @@ local STRINGS = {
     play = "PLAY", stopPlay = "STOP",
     loaded = "LGM " .. CONFIG.Version .. " loaded",
     fastOn = "Fast Mode ON", fastOff = "Fast Mode OFF",
-    minimized = "Minimized — RightCtrl to show the window",   -- [NOVO]
+    minimized = "Minimized — RightCtrl to show the window",
     noMacros = "No saved macros",
     selectMacro = "Select a macro first",
     claimLocked = "Auto Claim is unavailable for now",
@@ -288,9 +285,8 @@ local STRINGS = {
     placeFail = "Failed to place: ",
     unknownTower = "Unknown towers ignored: record from the start",
     overrideFail = "MapOverride refused — using re-roll",
-    replayError = "Replay stopped after repeated errors (see console)",   -- [REPLAY]
-    waitLoad = "Waiting for the game to load…",   -- [READY]
-    -- [WEBHOOK] end-of-match embed
+    replayError = "Replay stopped after repeated errors (see console)",
+    waitLoad = "Waiting for the game to load…",
     whWin = "Victory", whLose = "Defeat", whEnd = "Match End",
     whOverview = "Tower Overview",
     whStatus = "Status", whMode = "Mode", whMap = "Map",
@@ -407,7 +403,6 @@ function Store.parse(content)
       local wave, time, typ, data = line:match("^(%d+)|([%d%.]+)|([%w_]+)|?(.*)$")
       if typ then
         data = data or ""
-        -- macros antigos (2.0.x) tinham um |custo no fim: ignorado
         local d2 = data:match("^(.*)|%d+$")
         if d2 then data = d2 end
         m.events[#m.events + 1] = {
@@ -501,11 +496,11 @@ end
 Toast.token = 0
 function Toast.build()
   local sg = Instance.new("ScreenGui")
-  sg.Name = randName()   -- [FURTIVO]
+  sg.Name = randName()
   sg.ResetOnSpawn = false
   sg.IgnoreGuiInset = true
   sg.DisplayOrder = 10000
-  mountGui(sg)           -- [FURTIVO]
+  mountGui(sg)
   local lbl = Instance.new("TextLabel")
   lbl.Size = UDim2.new(0, 380, 0, 34)
   lbl.Position = UDim2.new(0.5, -190, 0, 14)
@@ -521,8 +516,6 @@ function Toast.build()
   local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = lbl
   Toast.gui, Toast.label = sg, lbl
 end
--- [NOVO] 3º parâmetro "fade": se true, o toast some com fade out nos últimos 0.5s.
---        "duration" é o tempo TOTAL (fade incluído).
 function Toast.show(msg, duration, fade)
   log(msg)
   if not Toast.gui or not Toast.gui.Parent then Toast.build() end
@@ -530,7 +523,6 @@ function Toast.show(msg, duration, fade)
   Toast.token += 1
   local token = Toast.token
   local lbl = Toast.label
-  -- cancela fade anterior e reseta a transparência
   if Toast.tween then pcall(function() Toast.tween:Cancel() end); Toast.tween = nil end
   lbl.BackgroundTransparency = 0.15
   lbl.TextTransparency = 0
@@ -560,13 +552,6 @@ function Toast.show(msg, duration, fade)
 end
 -- ============================================================
 --  FAST MODE
---  Texturas, VFX, sombras e gráfico nível 1.
---  Tudo que o modo altera (inclusive o que nasce depois de ligar)
---  é anotado e volta ao valor original ao desligar.
---  Exceção de segurança: "Enabled" de fumaça/fogo/faíscas/efeitos de
---  tela só volta se ainda estiver como o script deixou (desligado);
---  assim não religa efeito que o jogo desligou (nametag effects).
---  Emissores de partículas: nunca mexe no "Enabled" (usa Rate/Transparency).
 -- ============================================================
 Fast.enabled = false
 Fast.restoring = false
@@ -607,7 +592,6 @@ local function applyFast(inst)
   end)
 end
 function Fast.enable(silent)
-  -- se ainda está restaurando de um desligamento anterior, espera terminar
   local guard = 0
   while Fast.restoring and guard < 300 do task.wait(0.1); guard += 1 end
   if Fast.enabled or UNLOADED then return end
@@ -665,7 +649,7 @@ function Fast.disable(silent, keepCfg, noYield)
   for inst, props in pairs(orig) do
     for prop, rec in pairs(props) do
       pcall(function()
-        if rec[3] and inst[prop] ~= rec[2] then return end   -- só o "Enabled" protegido
+        if rec[3] and inst[prop] ~= rec[2] then return end
         inst[prop] = rec[1]
       end)
     end
@@ -698,7 +682,6 @@ function Net.fire(name, ...)
   local args = table.pack(...)
   return (pcall(function() r:FireServer(table.unpack(args, 1, args.n)) end))
 end
--- [REPLAY] InvokeServer com timeout: se o servidor não responder, a thread presa é cancelada
 function Net.invoke(name, ...)
   local r = Net.get(name, 3)
   if not r then log("remote ausente: " .. name); return false end
@@ -730,7 +713,6 @@ function Net.on(name, fn)
     end
   end)
 end
--- [REPLAY] fila de colocações pendentes (antes era um slot único)
 function Net.pushPending(n)
   local e = { n = n, at = os.clock() }
   Net.pendQ[#Net.pendQ + 1] = e
@@ -760,8 +742,6 @@ function Reg.add(tw)
   Reg.byNum[tw.n] = tw
   Reg.order[#Reg.order + 1] = tw
 end
--- Torres que voltam sozinhas (revivem / se reconstroem):
--- vêm da lista em CONFIG ou foram aprendidas (voltaram sozinhas antes).
 function Reg.loadLearned()
   Reg.learned = {}
   for pair in tostring(Cfg.get("selfrecover", "")):gmatch("[^;]+") do
@@ -786,7 +766,6 @@ function Reg.kindOf(name)
   return Reg.learned[name]
 end
 Act.busy, Act.last = false, 0
--- [FURTIVO] fila de ações com intervalo mínimo aleatório entre elas (sem rajadas)
 function Act.run(fn)
   local guard = 0
   while Act.busy and guard < 600 do task.wait(0.05); guard += 1 end
@@ -807,7 +786,6 @@ function Wave.set(n)
   Wave.startClock = os.clock()
   log("wave " .. n)
 end
--- [REPLAY] a GUI também vale quando está À FRENTE do evento (evento perdido)
 function Wave.poll()
   local lbl = pgFind("Interface.GameInfoBar.Default.Wave.WaveText")
   local n = lbl and tonumber(tostring(lbl.Text):match("(%d+)"))
@@ -822,13 +800,11 @@ end
 Match.state, Match.map, Match.mode, Match.lives, Match.vote = nil, nil, nil, nil, nil
 Match.ended, Match.endData = false, nil
 Match.watchToken = 0
--- [CORRIGIDO] confere também os ancestrais (ScreenGui.Enabled, Frame.Visible)
 function Match.voting()
   local g = pgFind("Interface.MapVotingScreen")
   if not g then return false end
   return isVisible(g)
 end
--- [REPLAY] fim de partida pela GUI: texto de Vitória/Derrota VISÍVEL na tela final
 function Match.endedByGui()
   local g = pgFind("Interface.GameOverScreen")
   if not g or not isVisible(g) then return false end
@@ -870,7 +846,6 @@ function Match.result()
   if Match.lives ~= nil then return (Match.lives <= 0) and "defeat" or "victory", false end
   return "unknown", false
 end
--- diagnóstico: depois que uma torre morre, por 60s o F9 mostra o que o jogo manda
 local function watching() return os.clock() < (Reg.watchUntil or 0) end
 local function dump(v, d)
   d = d or 0
@@ -886,14 +861,13 @@ local function dump(v, d)
   end
   return tostring(v)
 end
--- handlers de eventos do servidor
 local function onSpawnTimers(a)
   if watching() then log("diag timers: " .. dump(a)) end
   local e = type(a) == "table" and a[1]
   local id = type(e) == "table" and (e[1] or e.Hash) or e
   if type(id) ~= "number" or Reg.known[id] then return end
   Reg.known[id] = true
-  local p = Net.popPending()   -- [REPLAY] fila
+  local p = Net.popPending()
   if p then
     local tw = Reg.byNum[p.n]
     if tw then
@@ -912,9 +886,6 @@ local function onUpgradeQueue(a)
     Recorder.confirmUp(id)
   end
 end
--- Morte e volta das torres.
---  IsAlive=false  -> morreu: agenda o Auto Replace (só agora; sem varredura constante)
---  IsAlive=true no MESMO id -> voltou sozinha (revive/reconstrução): cancela o replace
 local function onAlive(d)
   if type(d) ~= "table" then return end
   if d.IsAlive == false then Reg.watchUntil = os.clock() + 60 end
@@ -957,7 +928,7 @@ function Net.setupMatch()
   end)
 end
 -- ============================================================
---  SPEED (remote) — a velocidade fica nas configs do script
+--  SPEED (remote)
 -- ============================================================
 Speed.TO_MULT = { ["0.5x"] = 0.5, OFF = 1, ["1.5x"] = 1.5 }
 function Speed.sanitize(mode)
@@ -1028,7 +999,6 @@ function Loadout.apply(macro)
 end
 -- ============================================================
 --  VIP (gamepass do Auto Skip)
---  Se a checagem do Roblox falhar, NÃO bloqueia (só registra no F9).
 -- ============================================================
 function Vip.owns()
   local ok, res = pcall(function()
@@ -1055,8 +1025,6 @@ end
 AutoClaim.enabled, AutoClaim.running = false, false
 function AutoClaim.once()
   if not IN_LOBBY then return end
-  -- TODO: missões / tier do battlepass / missões do battlepass
-  -- (aguardando os dados do teste do claim)
 end
 function AutoClaim.start()
   AutoClaim.running = true
@@ -1068,10 +1036,7 @@ function AutoClaim.start()
   end)
 end
 -- ============================================================
---  [WEBHOOK] NÍVEIS (conta / passe de batalha) e TOTAIS DA SESSÃO
---  Níveis: tenta (1) dados da tela final, (2) valores do player, (3) labels da GUI.
---  O último valor lido fica salvo (acc_level / bp_level) para usar quando
---  a partida não trouxer essa informação. Com DEBUG = true o console mostra a origem.
+--  [WEBHOOK] NÍVEIS e TOTAIS DA SESSÃO
 -- ============================================================
 local function numFrom(text)
   local s = (tostring(text or ""):gsub(",", ""))
@@ -1167,7 +1132,6 @@ function Levels.read(bp)
   if not v then v, src = Levels.fromGui(bp) end
   return v, src
 end
--- lê os dois níveis, guarda o último valor válido e devolve (conta, passe) (nil se nunca leu)
 function Levels.update()
   local acc, s1 = Levels.read(false)
   local bpl, s2 = Levels.read(true)
@@ -1194,13 +1158,15 @@ function Session.add(gold, crystals)
   Cfg.set("sess_crystals", c + (tonumber(crystals) or 0))
 end
 -- ============================================================
---  WEBHOOK
+--  WEBHOOK — EDITE O EMBED AQUI
+--  Fim de partida = Webhook.finish (título, descrição, fields)
+--  Início de partida = Webhook.begin / Webhook.base
+--  Textos PT/EN = STRINGS.pt / STRINGS.en (chaves wh*)
 -- ============================================================
 Webhook.matchActive, Webhook.resultSent, Webhook.startedAt = false, false, 0
 function Webhook.load() Webhook.url = trim(Cfg.get("webhook", "")) end
 function Webhook.getUrl() return Webhook.url or "" end
 function Webhook.setUrl(url) Webhook.url = trim(url or ""); Cfg.set("webhook", Webhook.url) end
--- [WEBHOOK] envio genérico de um embed pronto
 function Webhook.post(embed)
   local url = Webhook.getUrl()
   local req = request or http_request
@@ -1243,7 +1209,6 @@ function Webhook.begin(macro)
   if #missing > 0 then fields[#fields + 1] = { name = "⚠ Faltando", value = table.concat(missing, ", "), inline = false } end
   Webhook.send("Match Start", 0x5865F2, fields)
 end
--- [WEBHOOK] recompensa lida da tela final quando o evento do jogo não trouxe o valor
 function Webhook.guiReward(key)
   local g = pgFind("Interface.GameOverScreen")
   if not g then return nil end
@@ -1264,7 +1229,7 @@ local function fmtNum(n)
   until k == 0
   return s
 end
--- [WEBHOOK] embed de fim de partida (layout novo, traduzido conforme o idioma do script)
+-- [WEBHOOK] embed de fim de partida — EDITE O LAYOUT AQUI
 function Webhook.finish(macro, result, sure)
   if Webhook.resultSent or not Webhook.matchActive then return end
   Webhook.resultSent = true
@@ -1342,30 +1307,22 @@ function Lobby.setup()
 end
 local function abort() return (not Replayer.active) or Replayer.stopFlag or UNLOADED end
 -- ============================================================
---  [READY] espera o jogo carregar DE VERDADE antes de mexer em party / mapa / votação
---  (com autoexec o script roda antes da interface e dos dados do jogo estarem prontos,
---   e o servidor ignora em silêncio os remotes enviados cedo demais)
---  Etapas: PlayerGui -> Interface (partida) -> personagem (lobby) -> remotes -> tela de
---  loading sumir -> GUI estabilizar -> dados da party (lobby) -> folga final.
---  Nunca trava: o limite total é CONFIG.ReadyMaxWait. Feito uma vez por servidor (JobId).
+--  [READY] DESATIVADO — estava atrasando lobby e votação.
+--  Mantido no arquivo mas sem chamada em Replayer.cycle.
 -- ============================================================
 function Ready.wait()
   if Ready.doneJob == game.JobId then return true end
   local t0 = os.clock()
   local function left() return CONFIG.ReadyMaxWait - (os.clock() - t0) end
   Toast.show(Lang.t("waitLoad"), 3)
-  -- 1) jogo carregado
   while not game:IsLoaded() and left() > 0 and not abort() do task.wait(0.25) end
   if abort() then return false end
-  -- 2) PlayerGui
   local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", math.max(left(), 1))
   if not pg then log("ready: sem PlayerGui"); return not abort() end
-  -- 3) Interface (só existe na partida)
   if IN_MATCH then
     pg:WaitForChild("Interface", clamp(left(), 1, 15))
   end
   if abort() then return false end
-  -- 4) personagem (lobby)
   if IN_LOBBY then
     local t = os.clock()
     while os.clock() - t < 15 and left() > 0 and not abort() do
@@ -1374,7 +1331,6 @@ function Ready.wait()
       task.wait(0.25)
     end
   end
-  -- 5) remotes que o replay usa
   local need = IN_LOBBY
     and { "ClientChangePartyTypeRequest", "ClientChangePartyMapRequest", "ClientStartGameRequest" }
     or { "MapOverride", "MapVoteCast", "MapVoteReady", "PlaceTower" }
@@ -1386,7 +1342,6 @@ function Ready.wait()
     end
   end
   if abort() then return false end
-  -- 6) tela de loading do jogo sumir (só nomes "loading"/"loadscreen"; "Loadout" não conta)
   local function loadingVisible()
     for _, g in ipairs(pg:GetChildren()) do
       if g:IsA("ScreenGui") and g.Enabled then
@@ -1398,27 +1353,26 @@ function Ready.wait()
   end
   local tl = os.clock()
   while loadingVisible() and os.clock() - tl < 15 and left() > 0 and not abort() do task.wait(0.3) end
-  -- 7) GUI estabilizou (nº de descendentes parou de mudar por ~1.5s; no máximo 6s)
   local last, stable, ts = -1, 0, os.clock()
   while stable < 1.5 and os.clock() - ts < 6 and left() > 0 and not abort() do
     local c = #pg:GetDescendants()
     if c == last then stable = stable + 0.5 else stable = 0; last = c end
     task.wait(0.5)
   end
-  -- 8) lobby: dados da party chegaram (se não chegarem em 8s, segue assim mesmo)
   if IN_LOBBY then
     local tp = os.clock()
     while not Lobby.party and os.clock() - tp < 8 and left() > 0 and not abort() do task.wait(0.25) end
     log("ready: party", Lobby.party and "ok" or "sem dados (seguindo)")
   end
   if abort() then return false end
-  -- 9) folga final (piso)
   task.wait(IN_LOBBY and CONFIG.ReadySettleLobby or CONFIG.ReadySettleMatch)
   if abort() then return false end
   Ready.doneJob = game.JobId
   log(string.format("ready: pronto em %.1fs", os.clock() - t0))
   return true
 end
+-- [FIX-VOTO] lobby sem espera de loading: só garante remotes (máx 3s) e tenta na hora.
+-- Se a party não responde, tenta de novo em 5s (antes era 40s parado).
 function Lobby.start(macro)
   local raw = trim(macro.mode or "")
   local diff = Detector.normalizeMode(raw)
@@ -1431,8 +1385,13 @@ function Lobby.start(macro)
     sendName = "Intermediate"
   end
   log("modo enviado: " .. sendName)
-  for _ = 1, 6 do
+  for _, n in ipairs({ "ClientChangePartyTypeRequest", "ClientChangePartyMapRequest", "ClientStartGameRequest" }) do
+    local t = os.clock()
+    while not (Net.root() and Net.root():FindFirstChild(n)) and os.clock() - t < 3 and not abort() do task.wait(0.2) end
+  end
+  for attempt = 1, 6 do
     if abort() then return false end
+    log("lobby tentativa " .. attempt .. " | party: " .. dump(Lobby.party and Lobby.party.Matchmaking))
     Net.fire("ClientChangePartyTypeRequest", "Party"); task.wait(0.5)
     Net.fire("ClientChangePartyMapRequest", sendName); task.wait(0.5)
     Net.fire("ClientStartGameRequest")
@@ -1444,23 +1403,23 @@ function Lobby.start(macro)
     end
     local w0 = os.clock()
     if not Lobby.party then
-      while os.clock() - w0 < 40 and not abort() do task.wait(0.5) end
+      log("lobby: sem dados da party, tentando de novo em 5s")
+      while os.clock() - w0 < 5 and not abort() do task.wait(0.5) end
     elseif started then
       while os.clock() - w0 < 45 and not abort() do
         local mm = Lobby.party and Lobby.party.Matchmaking
         if mm and mm.State == "Inactive" then break end
         task.wait(0.5)
       end
+    else
+      log("lobby: servidor ignorou o start, tentando de novo")
+      task.wait(1)
     end
   end
   return false
 end
 -- ============================================================
 --  CODEC (argumentos de habilidades com mira)
---  Texto sem vírgula e sem "|": cabe dentro da linha do macro.
---  Tipos: z=nil, b=boolean, n=número, s=texto, v3=Vector3,
---         v2=Vector2, cf=CFrame, t=tabela simples (1 nível).
---  Argumentos separados por "~".
 -- ============================================================
 local Codec = {}
 local function esc(s)
@@ -1476,7 +1435,6 @@ local function colon(s)
   for p in (s .. ":"):gmatch("([^:]*):") do t[#t + 1] = p end
   return t
 end
--- devolve texto, e true se o valor não pôde ser salvo direito
 function Codec.enc(v, nested)
   local t = typeof(v)
   if t == "nil" then return "z" end
@@ -1563,7 +1521,6 @@ function Recorder.add(typ, data)
   Recorder.events[#Recorder.events + 1] = ev
   return ev
 end
--- ATENÇÃO: handlers rodam dentro do hook: sem chamadas com ":" em instâncias e sem yield
 Recorder.handlers.PlaceTower = function(first, name, pos, rot)
   if type(name) ~= "string" or typeof(pos) ~= "Vector3" then return end
   local n = Reg.nextNum
@@ -1571,8 +1528,7 @@ Recorder.handlers.PlaceTower = function(first, name, pos, rot)
   local ev = Recorder.add("PLACE", string.format("%d,%s,%.4f,%.4f,%.4f,%s,%s", n, name, pos.X, pos.Y, pos.Z, tostring(rot or 0), fmtMult()))
   ev.n, ev.tname = n, name
   Reg.add({ n = n, name = name, pos = pos, rot = rot or 0, ups = {}, alive = true })
-  Net.pushPending(n)   -- [REPLAY] fila
-  -- [FURTIVO] diagnóstico: o que o jogo manda no 1º argumento do PlaceTower (o replay usa os.clock())
+  Net.pushPending(n)
   if not Recorder.loggedArg1 then
     Recorder.loggedArg1 = true
     local a1, c1, t1 = first, os.clock(), tick()
@@ -1605,8 +1561,6 @@ Recorder.handlers.ChangeQueryType = function(id, idx)
   local tw = Reg.byNum[n]
   if tw then tw.target = tonumber(idx) or 0 end
 end
--- Habilidade: grava também os argumentos extras (mira: coordenadas etc.)
---   sem mira: n,idx,mult        com mira: n,idx,ARGS,mult
 Recorder.handlers.TowerUseAbilityRequest = function(id, idx, ...)
   local n = Reg.byId[id]
   if not n then Recorder.unknown += 1; return end
@@ -1632,7 +1586,6 @@ Recorder.handlers.TowerUseAbilityRequest = function(id, idx, ...)
     if badType then log("AVISO: argumento de habilidade não suportado (" .. tostring(badType) .. ")") end
   end
 end
--- Auto Skip (VIP): grava quando liga e quando desliga
 Recorder.handlers.RequestUpdateSetting = function(key, val)
   if key ~= "AutoSkip" then return end
   local on = (val == true)
@@ -1641,7 +1594,6 @@ Recorder.handlers.RequestUpdateSetting = function(key, val)
   Recorder.add("AUTOSKIP", string.format("%d,%s", on and 1 or 0, fmtMult()))
   log(on and "AutoSkip ligado (gravado)" or "AutoSkip desligado (gravado)")
 end
--- Pular wave manualmente (ignorado se o Auto Skip está ligado; no máximo 1 por wave)
 Recorder.handlers.SkipWaveVoteCast = function(v)
   if v ~= true then return end
   if Recorder.skipOn then return end
@@ -1663,14 +1615,11 @@ function Recorder.confirmUp(id)
   if ev then
     ev.ok = true
     Recorder.confirmed += 1
-    -- guarda o upgrade confirmado para o Auto Replace usar durante a gravação
     local n = Reg.byId[id]
     local tw = n and Reg.byNum[n]
     if tw and ev.up then tw.ups[#tw.ups + 1] = ev.up end
   end
 end
--- [FURTIVO] o hook só é instalado quando você GRAVA. Fora da gravação ele passa direto
--- (S.active=false) sem chamar nem getnamecallmethod. Replay puro não instala hook nenhum.
 local function installSpy()
   if not (hookmetamethod and getnamecallmethod and checkcaller and newcclosure) then return false end
   local S = G.TDX_SPY
@@ -1707,14 +1656,14 @@ function Recorder.start()
   Recorder.loggedArg1 = false
   Net.pendQ = {}
   Recorder.active = true
-  G.TDX_SPY.active = true   -- [FURTIVO]
+  G.TDX_SPY.active = true
   Toast.show(Lang.t("recStarted"), 2.5)
   Gui.refresh(true)
 end
 function Recorder.stop()
   if not Recorder.active then return end
   Recorder.active = false
-  if G.TDX_SPY then G.TDX_SPY.active = false end   -- [FURTIVO]
+  if G.TDX_SPY then G.TDX_SPY.active = false end
   local firstAuto
   for i, ev in ipairs(Recorder.events) do
     if ev.type == "AUTOSKIP" then firstAuto = i; break end
@@ -1728,7 +1677,7 @@ function Recorder.stop()
     elseif ev.type == "UPGRADE" and Recorder.confirmed > 0 and not ev.ok then
       keep = false
     elseif ev.type == "SKIP" and Recorder.skipFirst == false and (not firstAuto or i < firstAuto) then
-      keep = false   -- Auto Skip já estava ligado desde o início
+      keep = false
     end
     if keep then
       events[#events + 1] = ev
@@ -1744,7 +1693,6 @@ function Recorder.stop()
     Gui.refresh(true)
     return
   end
-  -- se o primeiro toggle gravado foi DESLIGAR, o Auto Skip já estava ligado no começo
   if Recorder.skipFirst == false then
     table.insert(events, 1, { wave = Recorder.startWave, t = 0, type = "AUTOSKIP", data = "1," .. fmtMult() })
   end
@@ -1761,7 +1709,7 @@ function Recorder.stop()
   Gui.refreshMacros()
 end
 -- ============================================================
---  REPLAYER (por wave, remotes, no tempo gravado)
+--  REPLAYER
 -- ============================================================
 Replayer.active, Replayer.stopFlag, Replayer.running, Replayer.token = false, false, false, 0
 Replayer.warned = {}
@@ -1771,33 +1719,34 @@ local function warnOnce(key, msg, dur)
   Replayer.warned[key] = true
   Toast.show(msg, dur or 4)
 end
--- [FURTIVO] espera crescente entre tentativas (0.5, 0.75, 1.1, 1.7, 2.0...) + aleatório
 local function retryDelay(n)
   return math.min(CONFIG.ReplaceRetry * 1.5 ^ (n - 1), 2) + rand(0, 0.25)
 end
+-- [FIX-VOTO] guarda o retorno do servidor para aparecer no log do place
 function Replayer.placeOnce(tw)
   return Act.run(function()
     local startAt = os.clock()
     tw.idAt = 0
     local entry = Net.pushPending(tw.n)
     local ok, res = Net.invoke("PlaceTower", os.clock(), tw.name, tw.pos, tw.rot or 0)
-    if not (ok and res == true) then Net.dropPending(entry); return false end
+    if not (ok and res == true) then
+      Net.dropPending(entry)
+      Replayer.lastPlaceErr = "ok=" .. tostring(ok) .. " res=" .. tostring(res)
+      return false
+    end
     while os.clock() - startAt < CONFIG.PlaceConfirmWait do
       if tw.idAt >= startAt then return true end
       task.wait(0.1)
     end
-    -- [REPLAY] a entrada continua na fila (vale até 8s): se o ID chegar depois, ainda é associado
     warnOnce("id", Lang.t("idMissing"), 5)
     return true
   end)
 end
--- [REPLAY] espera o ID da torre (se chegou atrasado)
 function Replayer.waitId(tw)
   local t0 = os.clock()
   while not tw.id and not abort() and not Match.ended and os.clock() - t0 < 10 do task.wait(0.2) end
   return tw.id ~= nil
 end
--- halt: função que diz quando desistir (padrão: replay parado)
 function Replayer.place(tw, maxWait, halt)
   halt = halt or abort
   local spent, attempt, lastLog = 0, 0, 0
@@ -1809,7 +1758,7 @@ function Replayer.place(tw, maxWait, halt)
     spent = spent + (os.clock() - a) + d
     if attempt == 1 or os.clock() - lastLog > 15 then
       lastLog = os.clock()
-      log(string.format("colocar %s falhou (tentativa %d) — aguardando", tostring(tw.name), attempt))
+      log(string.format("colocar %s falhou (tentativa %d) [%s] — aguardando", tostring(tw.name), attempt, tostring(Replayer.lastPlaceErr or "?")))
     end
     if spent > maxWait then return false end
     task.wait(d)
@@ -1845,7 +1794,6 @@ function Replayer.upgrade(tw, path, qty, maxWait, halt)
   end
   return false
 end
--- args: argumentos extras gravados (mira). Sem mira: 4 nils, como o jogo faz.
 function Replayer.ability(tw, idx, args)
   args = args or { n = 4 }
   local cnt = math.max(args.n or 0, 4)
@@ -1866,7 +1814,6 @@ function Replayer.waitAlive(tw)
     if tw.sold then return false end
     if tw.alive then return true end
     if not tw.dead and not tw.replacing then return false end
-    -- sem Auto Replace só espera se a torre costuma voltar sozinha
     if not AutoReplace.enabled and not Reg.kindOf(tw.name) then return false end
     task.wait(0.3)
   end
@@ -1882,7 +1829,6 @@ function Replayer.exec(ev)
     return
   end
   if typ == "SKIP" then
-    -- com Auto Skip ligado o jogo já pula; só vota quando está desligado
     if not Replayer.skipOn then Act.run(function() return Net.fire("SkipWaveVoteCast", true) end) end
     return
   end
@@ -1927,8 +1873,6 @@ function Replayer.exec(ev)
     Replayer.ability(tw, tonumber(f[2]) or 1, args)
   end
 end
--- [REPLAY] cada evento roda numa thread própria: erro não derruba o replay e
--- evento preso por mais que CONFIG.EventTimeout é cancelado
 function Replayer.runGuarded(ev)
   local done = false
   local th = task.spawn(function()
@@ -1958,27 +1902,23 @@ function Replayer.runEvents(macro)
   for i, ev in ipairs(macro.events) do
     if abort() or Match.ended then return end
     while Wave.current < ev.wave and not abort() and not Match.ended do
-      Wave.sync()   -- [REPLAY] se o evento da wave se perdeu, lê da GUI
+      Wave.sync()
       task.wait(0.2)
     end
-    -- tempo humano: espera o mesmo tempo da gravação dentro da wave
     while not abort() and not Match.ended and Wave.current == ev.wave do
       local need = ev.t * (ev.mult or 1) / math.max(Speed.mult or 1, 0.1)
       if os.clock() - Wave.startClock >= need then break end
       task.wait(0.05)
     end
     if abort() or Match.ended then return end
-    task.wait(rand(CONFIG.JitterMin, CONFIG.JitterMax))   -- [FURTIVO]
+    task.wait(rand(CONFIG.JitterMin, CONFIG.JitterMax))
     if abort() or Match.ended then return end
     log(string.format("evento %d/%d: %s (wave %d)", i, total, ev.type, ev.wave))
     Replayer.runGuarded(ev)
   end
 end
 -- ============================================================
---  AUTO REPLACE (gravação E reprodução)
---  Só age quando uma torre MORRE (evento do jogo): nada de varredura.
---  Torre que volta sozinha (revive / se reconstrói) tem prazo maior
---  e o replace é cancelado se ela voltar antes.
+--  AUTO REPLACE
 -- ============================================================
 AutoReplace.running = false
 function AutoReplace.waitFor(tw)
@@ -2020,14 +1960,11 @@ function AutoReplace.schedule(tw)
     task.spawn(AutoReplace.job, tw, gen)
   end)
 end
--- ao ligar o Auto Replace: agenda as torres que já estão mortas
 function AutoReplace.rescan()
   for _, tw in ipairs(Reg.order) do
     if tw.dead and not tw.replacing and not tw.sold then AutoReplace.schedule(tw) end
   end
 end
--- [REPLAY] vigia do fim da partida: se o evento "EndScreen" se perdeu, a GUI de
--- Vitória/Derrota (visível por 2 checagens seguidas) marca Match.ended
 function Match.startEndWatch()
   Match.watchToken += 1
   local my = Match.watchToken
@@ -2043,8 +1980,6 @@ function Match.startEndWatch()
     end
   end)
 end
--- Seleção de mapa (fase de votação)
--- [CORRIGIDO] logs, nome exato do servidor e aviso quando um remote falha
 function Match.chooseMap(target)
   local function vf(name, ...)
     local ok = Net.fire(name, ...)
@@ -2056,7 +1991,6 @@ function Match.chooseMap(target)
     return
   end
   local me = LocalPlayer.Name
-  -- usa o nome exato oferecido pelo servidor (ignora maiúsculas/minúsculas)
   for _, nm in ipairs(Match.optionNames(Match.vote)) do
     if nm:lower() == target:lower() then target = nm; break end
   end
@@ -2088,14 +2022,16 @@ function Match.chooseMap(target)
   task.wait(0.6)
   vf("MapVoteReady")
 end
--- [CORRIGIDO] espera a votação de verdade; tenta às cegas se nenhum sinal chegar
 function Replayer.matchRun(macro)
   Reg.reset()
   Replayer.warned = {}
-  Match.startEndWatch()   -- [REPLAY]
+  Match.startEndWatch()
   if not Match.ended then
     local function running() return Match.state == "Running" or Wave.current >= 1 end
-    -- fase de votação: espera até 45s; não sai só porque Match.state deixou de ser nil
+    -- [FIX-VOTO] avisa quando a votação foi pulada porque a partida já começou
+    if running() then
+      log("votação pulada: partida já começou (wave " .. tostring(Wave.current) .. ", state " .. tostring(Match.state) .. ")")
+    end
     local t0, blind = os.clock(), false
     while not abort() and not Match.ended and not running() and os.clock() - t0 < 45 do
       if Match.vote or Match.voting() then
@@ -2103,7 +2039,6 @@ function Replayer.matchRun(macro)
         Match.chooseMap(macro.map)
         break
       end
-      -- 12s sem sinal: evento perdido ou GUI com outro nome -> tenta às cegas uma vez
       if not blind and os.clock() - t0 > 12 then
         blind = true
         log("sem sinal da votação, tentando às cegas")
@@ -2119,9 +2054,7 @@ function Replayer.matchRun(macro)
     if Match.map and macro.map ~= "N/A" and Match.map:lower() ~= macro.map:lower() then
       Toast.show(Lang.t("mapFail") .. tostring(Match.map), 5)
     end
-    -- velocidade vem das configs do script
     if Speed.mode ~= "OFF" then task.spawn(Speed.setMode, Speed.mode) end
-    -- Auto Skip começa desligado; o macro liga/desliga nos momentos gravados
     Replayer.skipOn = false
     AutoSkip.set(false)
     t0 = os.clock()
@@ -2137,8 +2070,6 @@ function Replayer.matchRun(macro)
   if abort() then return end
   Replayer.finishMatch(macro)
 end
--- [REPLAY] não para mais o replay se o teleporte demorar: continua tentando
--- com intervalo crescente (6s -> 30s) em vez de bater no servidor sem parar
 function Replayer.finishMatch(macro)
   task.wait(1.5)
   Match.fillFromGui()
@@ -2162,8 +2093,8 @@ function Replayer.finishMatch(macro)
   end
 end
 function Replayer.cycle(macro)
-  -- [READY] espera o jogo carregar de verdade antes de qualquer ação (lobby ou votação)
-  if not Ready.wait() then return end
+  -- [FIX-VOTO] sem Ready.wait: lobby não espera e votação começa na hora.
+  -- if not Ready.wait() then return end
   if IN_LOBBY then
     Toast.show(Lang.t("lobbyStart"), 3)
     Loadout.apply(macro)
@@ -2176,7 +2107,6 @@ function Replayer.cycle(macro)
     Replayer.stop()
   end
 end
--- lê o macro, confere versão e VIP; devolve o macro ou nil
 function Replayer.prepare(name)
   if Replayer.active then Replayer.stop(true) end
   local t0 = os.clock()
@@ -2204,7 +2134,7 @@ function Replayer.play(name, resumed)
   local macro = Replayer.prepare(name)
   Replayer.starting = false
   if not macro then Gui.updateRows(); return end
-  if not resumed then Session.reset() end   -- [WEBHOOK] novo INICIAR manual zera os totais da sessão
+  if not resumed then Session.reset() end
   Replayer.token += 1
   local my = Replayer.token
   Replayer.macro, Replayer.macroName = macro, name
@@ -2216,7 +2146,6 @@ function Replayer.play(name, resumed)
   Gui.refresh(true)
   Gui.updateRows()
   task.spawn(function()
-    -- [REPLAY] um erro no ciclo não mata mais o replay: tenta de novo (até 5 falhas seguidas)
     local fails = 0
     while Replayer.active and not Replayer.stopFlag and not UNLOADED and Replayer.token == my do
       local ok, err = pcall(Replayer.cycle, macro)
@@ -2316,7 +2245,6 @@ local function makeDraggable(handle)
     end
   end))
 end
--- linha da lista: só seleciona o macro (sem botão de play)
 local function makeMacroRow(parent, index, name)
   local btn = mk("TextButton", {
     Name = "Row_" .. tostring(index), Size = UDim2.new(1, -6, 0, 30),
@@ -2330,7 +2258,6 @@ local function makeMacroRow(parent, index, name)
   return { btn = btn }
 end
 function Gui.build()
-  -- [FURTIVO] nome aleatório + parent escondido (gethui -> CoreGui -> PlayerGui)
   local sg = mk("ScreenGui", {
     Name = randName(), ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 9999,
     ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
@@ -2382,7 +2309,6 @@ function Gui.build()
   local tClaim   = makeToggle(root, 12, Lang.t("autoClaim"))
   local tReplace = makeToggle(root, 136, Lang.t("autoReplace"))
   local tFast    = makeToggle(root, 260, Lang.t("fastMode"))
-  -- Auto Claim travado
   tClaim.holder.BackgroundTransparency = 0.5
   tClaim.label.TextTransparency = 0.5
   tClaim.pill.BackgroundTransparency = 0.5
@@ -2433,7 +2359,6 @@ function Gui.build()
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.accentText, Text = Lang.t("save"),
   }, root)
   corner(saveBtn, 6)
-  -- caixa de macros (esquerda) + botão PLAY (ao lado)
   local macrosBtn = mk("TextButton", {
     Position = UDim2.new(0, 12, 0, 232), Size = UDim2.new(0, 300, 0, 24), BackgroundColor3 = THEME.panel2,
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.text,
@@ -2445,7 +2370,6 @@ function Gui.build()
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.accentText, Text = Lang.t("play"),
   }, root)
   corner(playBtn, 6)
-  -- lista de macros: fica ABAIXO do botão e empurra o rodapé (expande a janela)
   local macroDrop = mk("Frame", {
     Name = "MacroDrop", Position = UDim2.new(0, 12, 0, 260), Size = UDim2.new(0, 376, 0, 0),
     BackgroundColor3 = THEME.panel2, BorderSizePixel = 0, Visible = false, ClipsDescendants = true,
@@ -2455,7 +2379,7 @@ function Gui.build()
   local macroScroll = mk("ScrollingFrame", {
     Position = UDim2.new(0, 4, 0, 4), Size = UDim2.new(1, -8, 1, -8), BackgroundTransparency = 1,
     BorderSizePixel = 0, ScrollBarThickness = 2, ScrollBarImageColor3 = THEME.accent,
-    CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,   -- [CORRIGIDO] typo
+    CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
     ScrollingDirection = Enum.ScrollingDirection.Y,
   }, macroDrop)
   mk("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, macroScroll)
@@ -2563,21 +2487,16 @@ function Gui.placeSafely()
   local ny = math.max(48, math.min(best[2], math.max(48, vp.Y - h - m)))
   Gui.root.Position = UDim2.new(0, nx, 0, ny)
 end
--- Minimizar = a janela some por completo. Só o RightCtrl traz de volta.
--- [NOVO] ao minimizar, mostra um toast (2.5s, com fade out) dizendo como voltar.
 function Gui.toggleMinimize()
   Gui.minimized = not Gui.minimized
   if Gui.minimized and Gui.macrosOpen then Gui.toggleMacros() end
   if Gui.root then Gui.root.Visible = not Gui.minimized end
   if Gui.minimized then Toast.show(Lang.t("minimized"), 2.5, true) end
 end
--- altura da lista conforme a quantidade de macros (máx. ~4 linhas, depois rola)
 function Gui.dropHeight()
   local n = math.max(#(Gui.macros or {}), 1)
   return clamp(n * 34 + 8, 46, 140)
 end
--- Aplica o layout: lista aberta = janela cresce e empurra o rodapé; fechada = volta ao normal.
--- Se não couber na tela, a janela sobe um pouco e volta ao fechar.
 function Gui.applyLayout(animate)
   local r = Gui.refs
   if not (Gui.root and r and r.macroDrop and r.footer) then return end
@@ -2724,7 +2643,7 @@ end
 -- ============================================================
 --  HOTKEYS (F7 / F8 / RightCtrl)
 -- ============================================================
-local HK_NAME = randName()   -- [FURTIVO] o nome do bind é visível via ContextActionService
+local HK_NAME = randName()
 local function bindHotkeys()
   local last = {}
   local function fire(name)
@@ -2735,7 +2654,7 @@ local function bindHotkeys()
       if Recorder.active then Recorder.stop() else Recorder.start() end
       Gui.refresh(true)
     elseif name == "stop" then
-      if Recorder.active then Recorder.stop() end   -- F8 só para a gravação
+      if Recorder.active then Recorder.stop() end
       Gui.refresh(true)
     elseif name == "min" then
       Gui.toggleMinimize()
@@ -2769,7 +2688,7 @@ unload = function(clearResume)
   AutoClaim.running = false
   AutoReplace.running = false
   Recorder.active = false
-  if G.TDX_SPY then G.TDX_SPY.fn = nil; G.TDX_SPY.active = false end   -- [FURTIVO]
+  if G.TDX_SPY then G.TDX_SPY.fn = nil; G.TDX_SPY.active = false end
   pcall(function() Replayer.stopFlag, Replayer.active = true, false end)
   if clearResume then pcall(Cfg.set, "replay_on", "off") end
   pcall(function() Fast.disable(true, true, true) end)
@@ -2787,7 +2706,7 @@ local function init()
   Lang.load()
   Reg.loadLearned()
   Toast.build()
-  AutoClaim.enabled = false   -- travado até o teste do claim
+  AutoClaim.enabled = false
   AutoReplace.enabled = (Cfg.get("autoreplace", "on") == "on")
   Speed.mode = Speed.sanitize(Cfg.get("speed", "OFF"))
   local sel = Cfg.get("selected", "")
@@ -2802,7 +2721,6 @@ local function init()
   AutoClaim.start()
   Speed.startEnforcer()
   if IN_MATCH then
-    -- [FURTIVO] o hook NÃO é instalado aqui: só quando você começa a gravar
     task.spawn(function()
       while not UNLOADED do
         pcall(Wave.poll)
@@ -2810,7 +2728,6 @@ local function init()
       end
     end)
   end
-  -- [WEBHOOK] no lobby, guarda o último nível da conta / passe lido (usado no embed de fim de partida)
   if IN_LOBBY then
     task.spawn(function()
       task.wait(8)
@@ -2830,7 +2747,6 @@ local function init()
     task.wait(1.0)
     pcall(Gui.placeSafely)
     if resuming then
-      -- retomada após teleporte: começa escondido, sem nada na tela
       Gui.minimized = true
       if Gui.root then Gui.root.Visible = false end
     elseif Gui.root and not Gui.minimized then
@@ -2841,7 +2757,8 @@ local function init()
   task.delay(3, function() pcall(Gui.placeSafely) end)
   task.delay(6, function() pcall(Gui.placeSafely) end)
   if resuming then
-    task.delay(3, function() if not UNLOADED then Replayer.play(resumeName, true) end end)
+    -- [FIX-VOTO] retoma em 1s (era 3s) para não perder a votação
+    task.delay(1, function() if not UNLOADED then Replayer.play(resumeName, true) end end)
   end
   task.spawn(function()
     while not UNLOADED do
