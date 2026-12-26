@@ -128,6 +128,9 @@ local CONFIG = {
   ActGapJitter = 0.22,       -- [FURTIVO] + aleatório até isso
   JitterMin = 0.05,          -- [FURTIVO] atraso aleatório antes de cada evento
   JitterMax = 0.30,
+  ReadyMaxWait = 40,         -- [READY] limite total da espera de carregamento (nunca trava)
+  ReadySettleLobby = 5,      -- [READY] folga final no lobby depois que tudo parecer pronto
+  ReadySettleMatch = 2,      -- [READY] folga final na partida (a votação tem tempo limitado)
   GuiRefreshInterval = 1,
   SpeedEnforceInterval = 2,
   SpeedRetryDelay = 6,
@@ -159,6 +162,7 @@ local Fast, AutoSkip, Loadout, Vip = {}, {}, {}, {}
 local Speed = { mode = "OFF", mult = 1, tries = 0, lastTry = 0 }
 local AutoClaim, AutoReplace, Webhook, Lobby, Recorder, Replayer = {}, {}, {}, {}, {}, {}
 local Levels, Session = {}, {}   -- [WEBHOOK]
+local Ready = { doneJob = nil }  -- [READY]
 local Gui = { refs = {}, macros = {}, rows = {}, minimized = false, macrosOpen = false, userMoved = false, selected = nil }
 -- ============================================================
 --  CFG
@@ -236,6 +240,7 @@ local STRINGS = {
     unknownTower = "Torres desconhecidas ignoradas: grave desde o início",
     overrideFail = "MapOverride recusado — usando re-roll",
     replayError = "Replay parou por erros repetidos (veja o console)",   -- [REPLAY]
+    waitLoad = "Aguardando o jogo carregar…",   -- [READY]
     -- [WEBHOOK] embed de fim de partida
     whWin = "Vitória", whLose = "Derrota", whEnd = "Fim da partida",
     whOverview = "Visão Geral",
@@ -284,6 +289,7 @@ local STRINGS = {
     unknownTower = "Unknown towers ignored: record from the start",
     overrideFail = "MapOverride refused — using re-roll",
     replayError = "Replay stopped after repeated errors (see console)",   -- [REPLAY]
+    waitLoad = "Waiting for the game to load…",   -- [READY]
     -- [WEBHOOK] end-of-match embed
     whWin = "Victory", whLose = "Defeat", whEnd = "Match End",
     whOverview = "Tower Overview",
@@ -1335,6 +1341,84 @@ function Lobby.setup()
   Net.on("PartyDataUpdate", function(d) if type(d) == "table" then Lobby.party = d end end)
 end
 local function abort() return (not Replayer.active) or Replayer.stopFlag or UNLOADED end
+-- ============================================================
+--  [READY] espera o jogo carregar DE VERDADE antes de mexer em party / mapa / votação
+--  (com autoexec o script roda antes da interface e dos dados do jogo estarem prontos,
+--   e o servidor ignora em silêncio os remotes enviados cedo demais)
+--  Etapas: PlayerGui -> Interface (partida) -> personagem (lobby) -> remotes -> tela de
+--  loading sumir -> GUI estabilizar -> dados da party (lobby) -> folga final.
+--  Nunca trava: o limite total é CONFIG.ReadyMaxWait. Feito uma vez por servidor (JobId).
+-- ============================================================
+function Ready.wait()
+  if Ready.doneJob == game.JobId then return true end
+  local t0 = os.clock()
+  local function left() return CONFIG.ReadyMaxWait - (os.clock() - t0) end
+  Toast.show(Lang.t("waitLoad"), 3)
+  -- 1) jogo carregado
+  while not game:IsLoaded() and left() > 0 and not abort() do task.wait(0.25) end
+  if abort() then return false end
+  -- 2) PlayerGui
+  local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", math.max(left(), 1))
+  if not pg then log("ready: sem PlayerGui"); return not abort() end
+  -- 3) Interface (só existe na partida)
+  if IN_MATCH then
+    pg:WaitForChild("Interface", clamp(left(), 1, 15))
+  end
+  if abort() then return false end
+  -- 4) personagem (lobby)
+  if IN_LOBBY then
+    local t = os.clock()
+    while os.clock() - t < 15 and left() > 0 and not abort() do
+      local ch = LocalPlayer.Character
+      if ch and ch:FindFirstChild("HumanoidRootPart") then break end
+      task.wait(0.25)
+    end
+  end
+  -- 5) remotes que o replay usa
+  local need = IN_LOBBY
+    and { "ClientChangePartyTypeRequest", "ClientChangePartyMapRequest", "ClientStartGameRequest" }
+    or { "MapOverride", "MapVoteCast", "MapVoteReady", "PlaceTower" }
+  local root = Net.root()
+  if root then
+    local t = os.clock()
+    for _, n in ipairs(need) do
+      while not root:FindFirstChild(n) and os.clock() - t < 20 and left() > 0 and not abort() do task.wait(0.25) end
+    end
+  end
+  if abort() then return false end
+  -- 6) tela de loading do jogo sumir (só nomes "loading"/"loadscreen"; "Loadout" não conta)
+  local function loadingVisible()
+    for _, g in ipairs(pg:GetChildren()) do
+      if g:IsA("ScreenGui") and g.Enabled then
+        local n = g.Name:lower()
+        if n:find("loading", 1, true) or n:find("loadscreen", 1, true) then return true end
+      end
+    end
+    return false
+  end
+  local tl = os.clock()
+  while loadingVisible() and os.clock() - tl < 15 and left() > 0 and not abort() do task.wait(0.3) end
+  -- 7) GUI estabilizou (nº de descendentes parou de mudar por ~1.5s; no máximo 6s)
+  local last, stable, ts = -1, 0, os.clock()
+  while stable < 1.5 and os.clock() - ts < 6 and left() > 0 and not abort() do
+    local c = #pg:GetDescendants()
+    if c == last then stable = stable + 0.5 else stable = 0; last = c end
+    task.wait(0.5)
+  end
+  -- 8) lobby: dados da party chegaram (se não chegarem em 8s, segue assim mesmo)
+  if IN_LOBBY then
+    local tp = os.clock()
+    while not Lobby.party and os.clock() - tp < 8 and left() > 0 and not abort() do task.wait(0.25) end
+    log("ready: party", Lobby.party and "ok" or "sem dados (seguindo)")
+  end
+  if abort() then return false end
+  -- 9) folga final (piso)
+  task.wait(IN_LOBBY and CONFIG.ReadySettleLobby or CONFIG.ReadySettleMatch)
+  if abort() then return false end
+  Ready.doneJob = game.JobId
+  log(string.format("ready: pronto em %.1fs", os.clock() - t0))
+  return true
+end
 function Lobby.start(macro)
   local raw = trim(macro.mode or "")
   local diff = Detector.normalizeMode(raw)
@@ -2078,6 +2162,8 @@ function Replayer.finishMatch(macro)
   end
 end
 function Replayer.cycle(macro)
+  -- [READY] espera o jogo carregar de verdade antes de qualquer ação (lobby ou votação)
+  if not Ready.wait() then return end
   if IN_LOBBY then
     Toast.show(Lang.t("lobbyStart"), 3)
     Loadout.apply(macro)
