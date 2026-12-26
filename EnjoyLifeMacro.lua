@@ -1,11 +1,12 @@
 --[[
 =====================================================================
-  LGM 1.0.0
+  LGM 1.0.0  (Madium / PC)
 =====================================================================
 ]]
 local G = getgenv()
 if G.TDX_UNLOAD then pcall(G.TDX_UNLOAD) end
 if not game:IsLoaded() then game.Loaded:Wait() end
+
 local Players            = game:GetService("Players")
 local UIS                = game:GetService("UserInputService")
 local CAS                = game:GetService("ContextActionService")
@@ -16,18 +17,22 @@ local Workspace          = game:GetService("Workspace")
 local ReplStorage        = game:GetService("ReplicatedStorage")
 local VirtualUser        = game:GetService("VirtualUser")
 local MarketplaceService = game:GetService("MarketplaceService")
-local LocalPlayer  = Players.LocalPlayer
+
+local LocalPlayer = Players.LocalPlayer
 while not LocalPlayer do task.wait(0.1); LocalPlayer = Players.LocalPlayer end
+
 local LOBBY_ID, MATCH_ID = 9503261072, 11739766412
 local IN_LOBBY, IN_MATCH = game.PlaceId == LOBBY_ID, game.PlaceId == MATCH_ID
 local UNLOADED = false
-local CONNECTIONS = {}
+local CONNECTIONS, GUIS = {}, {}
 local unload
 local function track(c) CONNECTIONS[#CONNECTIONS + 1] = c; return c end
+
 -- [FURTIVO] logs só aparecem com DEBUG = true (o jogo pode ler o console via LogService)
 local DEBUG = true
 local function log(...) if DEBUG then print("[LGM]", ...) end end
 local function wlog(...) if DEBUG then warn("[LGM]", ...) end end
+
 local function rand(a, b) return a + math.random() * (b - a) end
 local function viewport()
   local cam = Workspace.CurrentCamera
@@ -35,10 +40,6 @@ local function viewport()
 end
 local function trim(s) return (tostring(s):gsub("^%s+", ""):gsub("%s+$", "")) end
 local function clamp(v, a, b) return math.max(a, math.min(b, v)) end
-local function centerOf(inst)
-  local p, s = inst.AbsolutePosition, inst.AbsoluteSize
-  return Vector2.new(p.X + s.X / 2, p.Y + s.Y / 2)
-end
 local function containsWord(hay, needle)
   if not hay or not needle or needle == "" then return false end
   local i = 1
@@ -64,13 +65,6 @@ local function pgFind(path)
   end
   return cur
 end
-local function shown(inst)
-  if not inst then return false end
-  local ok, v = pcall(function() return inst.Visible end)
-  if ok then return v end
-  ok, v = pcall(function() return inst.Enabled end)
-  return ok and v or false
-end
 local function isVisible(inst)
   local cur, guard = inst, 0
   while cur and guard < 14 do
@@ -81,6 +75,34 @@ local function isVisible(inst)
   end
   return true
 end
+local function numFrom(text)
+  local s = (tostring(text or ""):gsub(",", ""))
+  return tonumber(s:match("(%d+)"))
+end
+local function fmtNum(n)
+  if type(n) ~= "number" then return "N/A" end
+  local s = tostring(math.floor(n + 0.5))
+  local k
+  repeat
+    s, k = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
+  until k == 0
+  return s
+end
+local function dump(v, d)
+  d = d or 0
+  if type(v) == "table" then
+    if d >= 2 then return "{...}" end
+    local out, n = {}, 0
+    for k, x in pairs(v) do
+      n += 1
+      if n > 8 then out[#out + 1] = "..."; break end
+      out[#out + 1] = tostring(k) .. "=" .. dump(x, d + 1)
+    end
+    return "{" .. table.concat(out, ",") .. "}"
+  end
+  return tostring(v)
+end
+
 -- [FURTIVO] nome aleatório e parent escondido (gethui -> CoreGui -> PlayerGui)
 local function randName()
   local chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -95,15 +117,15 @@ local function mountGui(sg)
   local done = false
   if gethui then
     local ok, h = pcall(gethui)
-    if ok and h then
-      done = (pcall(function() sg.Parent = h end)) and sg.Parent ~= nil
-    end
+    if ok and h then done = (pcall(function() sg.Parent = h end)) and sg.Parent ~= nil end
   end
   if not done then
     done = (pcall(function() sg.Parent = game:GetService("CoreGui") end)) and sg.Parent ~= nil
   end
   if not done then sg.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+  GUIS[#GUIS + 1] = sg -- o unload destrói todas, nunca sobra tela órfã
 end
+
 -- ============================================================
 --  CONFIG / THEME
 -- ============================================================
@@ -111,7 +133,6 @@ local CONFIG = {
   Version = "1.0.0",
   SaveFolder = "TDXMacros",
   ConfigFile = "TDXMacros/config.txt",
-  AutoClaimInterval = 40,
   ReplaceDelay = 3.5,
   ReplaceRetry = 0.5,
   ReviveWait = 25,
@@ -119,16 +140,13 @@ local CONFIG = {
   ReviveTowers = {},
   RebuildTowers = {},
   PlaceConfirmWait = 4,
-  UpgradeConfirmWait = 3,
+  UpgradeConfirmWait = 5,
   InvokeTimeout = 10,
   EventTimeout = 300,
   ActGapMin = 0.18,
   ActGapJitter = 0.22,
   JitterMin = 0.05,
   JitterMax = 0.30,
-  ReadyMaxWait = 40,
-  ReadySettleLobby = 5,
-  ReadySettleMatch = 2,
   GuiRefreshInterval = 1,
   SpeedEnforceInterval = 2,
   SpeedRetryDelay = 6,
@@ -140,7 +158,6 @@ local CONFIG = {
 }
 local THEME = {
   bg         = Color3.fromRGB(0, 0, 0),
-  panel      = Color3.fromRGB(10, 10, 12),
   panel2     = Color3.fromRGB(20, 20, 24),
   panel3     = Color3.fromRGB(28, 28, 34),
   accent     = Color3.fromRGB(0, 230, 130),
@@ -151,17 +168,21 @@ local THEME = {
   off        = Color3.fromRGB(28, 28, 34),
   border     = Color3.fromRGB(32, 32, 40),
 }
+
 -- ============================================================
 --  MODULES
 -- ============================================================
-local Cfg, Lang, Store, Detector, Input, Toast = {}, { code = "pt" }, {}, {}, {}, {}
+local Cfg, Lang, Store, Detector, Toast = {}, { code = "pt" }, {}, {}, {}
 local Net, Wave, Match, Reg, Act = {}, { current = -1, startClock = os.clock(), lastWSC = 0 }, {}, {}, {}
 local Fast, AutoSkip, Loadout, Vip = {}, {}, {}, {}
 local Speed = { mode = "OFF", mult = 1, tries = 0, lastTry = 0 }
-local AutoClaim, AutoReplace, Webhook, Lobby, Recorder, Replayer = {}, {}, {}, {}, {}, {}
+local AutoReplace, Webhook, Lobby, Recorder, Replayer, Human = {}, {}, {}, {}, {}, {}
 local Levels, Session = {}, {}
-local Ready = { doneJob = nil }
 local Gui = { refs = {}, macros = {}, rows = {}, minimized = false, macrosOpen = false, userMoved = false, selected = nil }
+
+Replayer.active, Replayer.stopFlag, Replayer.running, Replayer.token = false, false, false, 0
+local function abort() return (not Replayer.active) or Replayer.stopFlag or UNLOADED end
+
 -- ============================================================
 --  CFG
 -- ============================================================
@@ -178,16 +199,6 @@ function Cfg.load()
       end
     end
   end
-  if isfolder(CONFIG.SaveFolder) then
-    for _, item in ipairs({ { "TDXMacros/webhook.txt", "webhook" }, { "TDXMacros/lang.txt", "lang" } }) do
-      if isfile(item[1]) then
-        local ok, v = pcall(readfile, item[1])
-        if ok and v and trim(v) ~= "" and not Cfg.data[item[2]] then Cfg.data[item[2]] = trim(v) end
-        if delfile then pcall(delfile, item[1]) end
-      end
-    end
-  end
-  Cfg.save()
 end
 function Cfg.save()
   if not HAS_FS then return end
@@ -198,7 +209,8 @@ function Cfg.save()
   pcall(writefile, CONFIG.ConfigFile, table.concat(lines, "\n"))
 end
 function Cfg.get(k, d) local v = Cfg.data and Cfg.data[k]; if v == nil then return d end; return v end
-function Cfg.set(k, v) Cfg.data[k] = tostring(v); Cfg.save() end
+function Cfg.set(k, v) Cfg.data = Cfg.data or {}; Cfg.data[k] = tostring(v); Cfg.save() end
+
 -- ============================================================
 --  LANG
 -- ============================================================
@@ -207,7 +219,7 @@ local STRINGS = {
     title = "LGM " .. CONFIG.Version,
     statusIdle = "PARADO", statusRec = "GRAVANDO", statusReplay = "REPLAY",
     wave = "Wave", speedTitle = "VELOCIDADE",
-    fastMode = "Modo Leve", autoClaim = "Auto Claim", autoReplace = "Auto Replace",
+    fastMode = "Modo Leve", autoReplace = "Auto Replace",
     webhookTitle = "WEBHOOK", save = "SALVAR",
     rec = "●  GRAVAR  (F7)", stop = "■  PARAR  (F8)",
     macrosTitle = "MACROS",
@@ -215,10 +227,9 @@ local STRINGS = {
     play = "INICIAR", stopPlay = "PARAR",
     loaded = "LGM " .. CONFIG.Version .. " carregado",
     fastOn = "Modo Leve ON", fastOff = "Modo Leve OFF",
-    minimized = "Minimizado — RightCtrl para mostrar a janela",
+    minimized = "Minimizado — RightCtrl ou botão L para mostrar",
     noMacros = "Nenhum macro salvo",
     selectMacro = "Selecione um macro primeiro",
-    claimLocked = "Auto Claim indisponível por enquanto",
     needVip = "Você não pode usar essa estratégia: precisa do VIP (Auto Skip)",
     savedMacro = "Macro salvo", emptyRec = "Nada gravado — macro descartado",
     webSaved = "Webhook salvo",
@@ -238,7 +249,6 @@ local STRINGS = {
     unknownTower = "Torres desconhecidas ignoradas: grave desde o início",
     overrideFail = "MapOverride recusado — usando re-roll",
     replayError = "Replay parou por erros repetidos (veja o console)",
-    waitLoad = "Aguardando o jogo carregar…",
     whWin = "Vitória", whLose = "Derrota", whEnd = "Fim da partida",
     whOverview = "Visão Geral",
     whStatus = "Status", whMode = "Modo", whMap = "Mapa",
@@ -250,12 +260,13 @@ local STRINGS = {
     whUnsure = "não confirmado",
     whStIdle = "PARADO", whStRec = "GRAVANDO", whStReplay = "REPRODUZINDO",
     whReturning = "Retornando ao lobby",
+    whStart = "Início da Partida", whInMatch = "Em partida",
   },
   en = {
     title = "LGM " .. CONFIG.Version,
     statusIdle = "IDLE", statusRec = "RECORDING", statusReplay = "REPLAY",
     wave = "Wave", speedTitle = "SPEED",
-    fastMode = "Fast Mode", autoClaim = "Auto Claim", autoReplace = "Auto Replace",
+    fastMode = "Fast Mode", autoReplace = "Auto Replace",
     webhookTitle = "WEBHOOK", save = "SAVE",
     rec = "●  RECORD  (F7)", stop = "■  STOP  (F8)",
     macrosTitle = "MACROS",
@@ -263,10 +274,9 @@ local STRINGS = {
     play = "PLAY", stopPlay = "STOP",
     loaded = "LGM " .. CONFIG.Version .. " loaded",
     fastOn = "Fast Mode ON", fastOff = "Fast Mode OFF",
-    minimized = "Minimized — RightCtrl to show the window",
+    minimized = "Minimized — RightCtrl or the L button to show",
     noMacros = "No saved macros",
     selectMacro = "Select a macro first",
-    claimLocked = "Auto Claim is unavailable for now",
     needVip = "You can't use this strategy: it needs VIP (Auto Skip)",
     savedMacro = "Macro saved", emptyRec = "Nothing recorded — macro discarded",
     webSaved = "Webhook saved",
@@ -286,7 +296,6 @@ local STRINGS = {
     unknownTower = "Unknown towers ignored: record from the start",
     overrideFail = "MapOverride refused — using re-roll",
     replayError = "Replay stopped after repeated errors (see console)",
-    waitLoad = "Waiting for the game to load…",
     whWin = "Victory", whLose = "Defeat", whEnd = "Match End",
     whOverview = "Tower Overview",
     whStatus = "Status", whMode = "Mode", whMap = "Map",
@@ -298,6 +307,7 @@ local STRINGS = {
     whUnsure = "not confirmed",
     whStIdle = "IDLE", whStRec = "RECORDING", whStReplay = "REPLAYING",
     whReturning = "Returning to lobby",
+    whStart = "Match Start", whInMatch = "In match",
   },
 }
 function Lang.load()
@@ -313,8 +323,9 @@ function Lang.t(key)
   local pack = STRINGS[Lang.code] or STRINGS.pt
   return pack[key] or STRINGS.pt[key] or key
 end
+
 -- ============================================================
---  STORE
+--  STORE (macros em arquivo)
 -- ============================================================
 function Store.list()
   local out = {}
@@ -328,7 +339,7 @@ function Store.list()
       for _, ig in ipairs(CONFIG.IgnoredFiles) do
         if ig:lower() == name:lower() then ignored = true end
       end
-      if not ignored and name:lower():sub(1, 6) ~= "probe2" then out[#out + 1] = name end
+      if not ignored then out[#out + 1] = name end
     end
   end
   table.sort(out, function(a, b) return a > b end)
@@ -414,8 +425,9 @@ function Store.parse(content)
   end
   return m
 end
+
 -- ============================================================
---  DETECTOR (só os modos que existem no jogo)
+--  DETECTOR (modos do jogo)
 -- ============================================================
 Detector.DIFFICULTIES = { "Easy", "Intermediate", "Elite", "Expert", "Nightmare", "Endless" }
 Detector.SERVER_NAMES = { Nightmare = "NightmareWithMapVoting" }
@@ -449,47 +461,14 @@ function Detector.normalizeMode(text)
   end
   return nil
 end
-function Detector.serverName(canonical)
-  return Detector.SERVER_NAMES[canonical] or canonical
-end
+function Detector.serverName(canonical) return Detector.SERVER_NAMES[canonical] or canonical end
 function Detector.resultFromText(t)
   local s = (tostring(t):gsub("\195\147", "\195\179")):lower()
   if s:find("victor", 1, true) or s:find("vit\195\179ria", 1, true) or s:find("vitoria", 1, true) then return "victory" end
   if s:find("defeat", 1, true) or s:find("derrota", 1, true) then return "defeat" end
   return nil
 end
--- ============================================================
---  INPUT (só fallback de GUI: usado pelo Auto Claim)
--- ============================================================
-function Input.click(x, y)
-  pcall(function()
-    if mousemoveabs then mousemoveabs(x, y) end
-    task.wait(0.04)
-    if mouse1press and mouse1release then mouse1press(); task.wait(0.04); mouse1release()
-    elseif mouse1click then mouse1click() end
-  end)
-end
-function Input.fire(btn)
-  if not btn then return false end
-  local done = false
-  if getconnections and firesignal then
-    for _, sigName in ipairs({ "MouseButton1Click", "Activated" }) do
-      local okS, sig = pcall(function() return btn[sigName] end)
-      if okS and sig then
-        local ok, conns = pcall(getconnections, sig)
-        if ok and type(conns) == "table" and #conns > 0 then
-          if pcall(firesignal, sig) then done = true end
-        end
-      end
-    end
-  end
-  if not done then
-    local c = centerOf(btn)
-    Input.click(c.X, c.Y)
-    done = true
-  end
-  return done
-end
+
 -- ============================================================
 --  TOAST
 -- ============================================================
@@ -550,12 +529,11 @@ function Toast.show(msg, duration, fade)
     end)
   end
 end
+
 -- ============================================================
---  FAST MODE
+--  FAST MODE (redução de gráficos)
 -- ============================================================
-Fast.enabled = false
-Fast.restoring = false
-Fast.token = 0
+Fast.enabled, Fast.restoring, Fast.token = false, false, 0
 Fast.originals = setmetatable({}, { __mode = "k" })
 local function noSeq() return NumberSequence.new(1) end
 local function setProp(inst, prop, value, guarded)
@@ -658,6 +636,7 @@ function Fast.disable(silent, keepCfg, noYield)
   end
   Fast.restoring = false
 end
+
 -- ============================================================
 --  NET (remotes) · REG (torres) · ACT (mutex) · WAVE · MATCH
 -- ============================================================
@@ -728,14 +707,13 @@ function Net.popPending()
   while #Net.pendQ > 0 and now - Net.pendQ[1].at >= 8 do table.remove(Net.pendQ, 1) end
   return table.remove(Net.pendQ, 1)
 end
+
 Reg.byNum, Reg.byId, Reg.known, Reg.order, Reg.nextNum = {}, {}, {}, {}, 1
 Reg.gen = 0
-Reg.watchUntil = 0
 Reg.learned = {}
 function Reg.reset()
   Reg.byNum, Reg.byId, Reg.known, Reg.order, Reg.nextNum = {}, {}, {}, {}, 1
   Reg.gen = Reg.gen + 1
-  Reg.watchUntil = 0
   Net.pendQ = {}
 end
 function Reg.add(tw)
@@ -765,19 +743,33 @@ function Reg.kindOf(name)
   for _, n in ipairs(CONFIG.RebuildTowers) do if n == name then return "rebuild" end end
   return Reg.learned[name]
 end
-Act.busy, Act.last = false, 0
+
+-- mutex das ações do replay (só libera à força se o dono morreu)
+Act.busy, Act.last, Act.holder = false, 0, nil
+local function freeIfDead()
+  local h = Act.holder
+  if Act.busy and (h == nil or (type(h) == "thread" and coroutine.status(h) == "dead")) then
+    Act.busy, Act.holder = false, nil
+  end
+end
 function Act.run(fn)
   local guard = 0
-  while Act.busy and guard < 600 do task.wait(0.05); guard += 1 end
-  Act.busy = true
+  while Act.busy and guard < 600 do
+    freeIfDead()
+    task.wait(0.05)
+    guard += 1
+  end
+  local me = coroutine.running()
+  Act.busy, Act.holder = true, me
   local gap = CONFIG.ActGapMin + math.random() * CONFIG.ActGapJitter - (os.clock() - Act.last)
   if gap > 0 then task.wait(gap) end
   local ok, res = pcall(fn)
   Act.last = os.clock()
-  Act.busy = false
+  if Act.holder == me then Act.busy, Act.holder = false, nil end
   if not ok then wlog(tostring(res)); return false end
   return res
 end
+
 function Wave.set(n)
   if type(n) ~= "number" then return end
   n = math.floor(n)
@@ -787,6 +779,7 @@ function Wave.set(n)
   log("wave " .. n)
 end
 function Wave.poll()
+  if not Match.live() then return end -- sem sinal real do servidor, o "1" da GUI engana
   local lbl = pgFind("Interface.GameInfoBar.Default.Wave.WaveText")
   local n = lbl and tonumber(tostring(lbl.Text):match("(%d+)"))
   if not n then return end
@@ -797,13 +790,16 @@ function Wave.sync()
   Wave.lastSync = os.clock()
   pcall(Wave.poll)
 end
+
 Match.state, Match.map, Match.mode, Match.lives, Match.vote = nil, nil, nil, nil, nil
-Match.ended, Match.endData = false, nil
+Match.ended, Match.endData, Match.assumed = false, nil, false
 Match.watchToken = 0
+function Match.live()
+  return Match.assumed or (Wave.lastWSC or 0) > 0
+end
 function Match.voting()
   local g = pgFind("Interface.MapVotingScreen")
-  if not g then return false end
-  return isVisible(g)
+  return g ~= nil and isVisible(g)
 end
 function Match.endedByGui()
   local g = pgFind("Interface.GameOverScreen")
@@ -846,23 +842,67 @@ function Match.result()
   if Match.lives ~= nil then return (Match.lives <= 0) and "defeat" or "victory", false end
   return "unknown", false
 end
-local function watching() return os.clock() < (Reg.watchUntil or 0) end
-local function dump(v, d)
-  d = d or 0
-  if type(v) == "table" then
-    if d >= 2 then return "{...}" end
-    local out, n = {}, 0
-    for k, x in pairs(v) do
-      n += 1
-      if n > 8 then out[#out + 1] = "..."; break end
-      out[#out + 1] = tostring(k) .. "=" .. dump(x, d + 1)
+function Match.startEndWatch()
+  Match.watchToken += 1
+  local my = Match.watchToken
+  task.spawn(function()
+    local hits = 0
+    while not UNLOADED and Match.watchToken == my and not Match.ended and not abort() do
+      task.wait(1.5)
+      local ok, r = pcall(Match.endedByGui)
+      if ok and r then hits += 1 else hits = 0 end
+      if hits >= 2 then
+        Match.ended, Match.endAt = true, os.clock()
+        log("fim de partida detectado pela GUI")
+      end
     end
-    return "{" .. table.concat(out, ",") .. "}"
-  end
-  return tostring(v)
+  end)
 end
+function Match.chooseMap(target)
+  local function vf(name, ...)
+    local ok = Net.fire(name, ...)
+    if not ok then log("remote falhou: " .. name) end
+    return ok
+  end
+  if not target or target == "" or target == "N/A" then
+    vf("MapVoteReady")
+    return
+  end
+  local me = LocalPlayer.Name
+  for _, nm in ipairs(Match.optionNames(Match.vote)) do
+    if nm:lower() == target:lower() then target = nm; break end
+  end
+  log("votando mapa: " .. target .. " | estado: " .. dump(Match.vote))
+  local function overridden()
+    local v = Match.vote
+    return v and type(v.PlayerNameToHasOverridenMap) == "table" and v.PlayerNameToHasOverridenMap[me] == true
+  end
+  vf("MapOverride", target)
+  local t0 = os.clock()
+  while os.clock() - t0 < 4 and not abort() do
+    if overridden() then break end
+    task.wait(0.2)
+  end
+  if not overridden() and Match.vote then
+    Toast.show(Lang.t("overrideFail"), 4)
+    for _ = 1, 6 do
+      if abort() then return end
+      local has = false
+      for _, nm in ipairs(Match.optionNames(Match.vote)) do if nm == target then has = true end end
+      if has or (Match.vote.MapChangesRemaining or 0) <= 0 then break end
+      local before = Match.vote
+      vf("MapChangeVoteCast", true)
+      local w = os.clock()
+      while os.clock() - w < 3 and Match.vote == before and not abort() do task.wait(0.15) end
+    end
+  end
+  vf("MapVoteCast", target)
+  task.wait(0.6)
+  vf("MapVoteReady")
+end
+
+-- eventos do servidor na partida
 local function onSpawnTimers(a)
-  if watching() then log("diag timers: " .. dump(a)) end
   local e = type(a) == "table" and a[1]
   local id = type(e) == "table" and (e[1] or e.Hash) or e
   if type(id) ~= "number" or Reg.known[id] then return end
@@ -888,8 +928,6 @@ local function onUpgradeQueue(a)
 end
 local function onAlive(d)
   if type(d) ~= "table" then return end
-  if d.IsAlive == false then Reg.watchUntil = os.clock() + 60 end
-  if watching() then log("diag vida: " .. dump(d)) end
   local n = Reg.byId[d.Hash]
   local tw = n and Reg.byNum[n]
   if not tw or tw.sold then return end
@@ -910,9 +948,11 @@ function Net.setupMatch()
   end)
   Net.on("GameStateChanged", function(st, data)
     Match.state = st
+    log("estado do jogo:", tostring(st))
     if st == "EndScreen" then
       Match.ended, Match.endAt = true, os.clock()
       Match.endData = type(data) == "table" and data or nil
+      if Match.endData then log("macro flag:", dump(Match.endData.PlayerNameToMacroFlaggedMap)) end
     end
   end)
   Net.on("GameMapChanged", function(info) if type(info) == "table" and info.MapName then Match.map = info.MapName end end)
@@ -923,12 +963,10 @@ function Net.setupMatch()
   Net.on("TowerSpawnTimersChanged", onSpawnTimers)
   Net.on("TowerUpgradeQueueUpdated", onUpgradeQueue)
   Net.on("TowerAliveStateChanged", onAlive)
-  Net.on("TowerFactoryQueueUpdated", function(...)
-    if watching() then log("diag fábrica: " .. dump({ ... })) end
-  end)
 end
+
 -- ============================================================
---  SPEED (remote)
+--  SPEED (remote) · AUTO SKIP · LOADOUT · VIP
 -- ============================================================
 Speed.TO_MULT = { ["0.5x"] = 0.5, OFF = 1, ["1.5x"] = 1.5 }
 function Speed.sanitize(mode)
@@ -984,9 +1022,6 @@ function Speed.startEnforcer()
     end
   end)
 end
--- ============================================================
---  AUTO SKIP (VIP) / LOADOUT (remotes)
--- ============================================================
 function AutoSkip.set(on)
   if not IN_MATCH then return false end
   return Net.fire("RequestUpdateSetting", "AutoSkip", on == true)
@@ -997,9 +1032,6 @@ function Loadout.apply(macro)
   for i = 1, 6 do t[i] = macro.towers[i] or "" end
   return Net.fire("UpdateLoadout", t)
 end
--- ============================================================
---  VIP (gamepass do Auto Skip)
--- ============================================================
 function Vip.owns()
   local ok, res = pcall(function()
     return MarketplaceService:UserOwnsGamePassAsync(LocalPlayer.UserId, CONFIG.VipGamepassId)
@@ -1016,135 +1048,38 @@ local function macroUsesSkip(macro)
   end
   return false
 end
+
 -- ============================================================
---  AUTO CLAIM (lobby) — TRAVADO por enquanto
---  Escopo: missões, tier do battlepass e missões do battlepass.
---  (Recompensa diária e conquistas NÃO fazem parte.)
---  Auto Claim para apenas para niveis do passe por agora!
+--  NÍVEIS (conta e passe) — lidos do lobby e guardados no config
 -- ============================================================
-AutoClaim.enabled, AutoClaim.running = false, false
-function AutoClaim.once()
-  if not IN_LOBBY then return end
+local function validLevel(n) return n and n >= 1 and n <= 500 and n or nil end
+function Levels.readAccount()
+  local o = pgFind("GUI.PlayHUD.XPBar.LevelBox.LevelStack.LevelValue")
+  if not (o and o:IsA("TextLabel")) then return nil end
+  return validLevel(tonumber(o.Text:match("^%s*(%d+)%s*$")))
 end
-function AutoClaim.start()
-  AutoClaim.running = true
-  task.spawn(function()
-    while AutoClaim.running and not UNLOADED do
-      task.wait(CONFIG.AutoClaimInterval)
-      if AutoClaim.enabled and IN_LOBBY and not Recorder.active then pcall(AutoClaim.once) end
-    end
-  end)
-end
--- ============================================================
---  [WEBHOOK] NÍVEIS e TOTAIS DA SESSÃO
--- ============================================================
-local function numFrom(text)
-  local s = (tostring(text or ""):gsub(",", ""))
-  return tonumber(s:match("(%d+)"))
-end
-local ACC_NAMES = {
-  level = true, leveltext = true, levellabel = true, playerlevel = true,
-  accountlevel = true, userlevel = true, lvl = true, lvltext = true,
-}
-local function nameMatches(ln, bp)
-  local isBp = ln:find("pass", 1, true) or ln:find("tier", 1, true)
-  if bp then return isBp and true or false end
-  return (not isBp) and ACC_NAMES[ln] == true
-end
-local function pathHas(inst, words)
-  local cur = inst.Parent
-  while cur and cur ~= game do
-    local n = cur.Name:lower()
-    for _, w in ipairs(words) do
-      if n:find(w, 1, true) then return true end
-    end
-    cur = cur.Parent
-  end
-  return false
-end
-function Levels.fromEndData(bp)
-  local d = Match.endData
-  if type(d) ~= "table" then return nil end
-  for k, v in pairs(d) do
-    if type(k) == "string" then
-      local lk = k:lower()
-      local isBp = lk:find("pass", 1, true) or lk:find("tier", 1, true)
-      local isAcc = lk:find("level", 1, true) and not isBp
-      if (bp and isBp) or ((not bp) and isAcc) then
-        local x = v
-        if type(v) == "table" then
-          x = v[LocalPlayer.Name] or v[LocalPlayer.UserId] or v[tostring(LocalPlayer.UserId)]
-        end
-        if type(x) == "number" then return math.floor(x), "endData." .. k end
-      end
-    end
-  end
-  return nil
-end
-function Levels.fromPlayer(bp)
-  for k, v in pairs(LocalPlayer:GetAttributes()) do
-    local n = tonumber(v)
-    if n and nameMatches(tostring(k):lower(), bp) then return math.floor(n), "atributo " .. tostring(k) end
-  end
-  local function check(inst)
-    if inst:IsA("ValueBase") then
-      local ok, val = pcall(function() return inst.Value end)
-      local n = ok and tonumber(val)
-      if n and nameMatches(inst.Name:lower(), bp) then return math.floor(n), inst:GetFullName() end
-    end
-    return nil
-  end
-  for _, c in ipairs(LocalPlayer:GetChildren()) do
-    if c.ClassName ~= "PlayerGui" and c.ClassName ~= "Backpack" and c.ClassName ~= "PlayerScripts" then
-      local v, src = check(c)
-      if v then return v, src end
-      for _, d in ipairs(c:GetDescendants()) do
-        v, src = check(d)
-        if v then return v, src end
-      end
-    end
-  end
-  return nil
-end
-function Levels.fromGui(bp)
-  local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-  if not pg then return nil end
-  for _, d in ipairs(pg:GetDescendants()) do
-    if d:IsA("TextLabel") then
-      local n = numFrom(d.Text)
-      if n then
-        local ln = d.Name:lower()
-        local okLbl
-        if bp then
-          okLbl = pathHas(d, { "pass" }) and (ln:find("level", 1, true) or ln:find("current", 1, true))
-        else
-          okLbl = ACC_NAMES[ln] and not pathHas(d, { "pass", "tier", "tower", "unit", "upgrade", "shop" })
-        end
-        if okLbl then return n, d:GetFullName() end
-      end
-    end
-  end
-  return nil
-end
-function Levels.read(bp)
-  local v, src = Levels.fromEndData(bp)
-  if not v then v, src = Levels.fromPlayer(bp) end
-  if not v then v, src = Levels.fromGui(bp) end
-  return v, src
+function Levels.readPass()
+  local o = pgFind("GUI.BattlePass.BattlePassDetails.LevelInfo.Current.TextLabel")
+  if not (o and o:IsA("TextLabel")) then return nil end
+  local n = validLevel(tonumber(o.Text:match("^%s*(%d+)%s*$")))
+  if n == 1 and not isVisible(o) then return nil end -- "1" também é o texto padrão do molde
+  return n
 end
 function Levels.update()
-  local acc, s1 = Levels.read(false)
-  local bpl, s2 = Levels.read(true)
-  if acc and tostring(acc) ~= Cfg.get("acc_level", "") then
-    Cfg.set("acc_level", acc)
-    log("nível da conta: " .. acc .. " (" .. tostring(s1) .. ")")
+  if IN_LOBBY then
+    local acc, bp = Levels.readAccount(), Levels.readPass()
+    if acc and tostring(acc) ~= Cfg.get("acc_level", "") then
+      Cfg.set("acc_level", acc)
+      log("nível de conta: " .. acc)
+    end
+    if bp and tostring(bp) ~= Cfg.get("bp_level", "") then
+      Cfg.set("bp_level", bp)
+      log("nível do passe: " .. bp)
+    end
   end
-  if bpl and tostring(bpl) ~= Cfg.get("bp_level", "") then
-    Cfg.set("bp_level", bpl)
-    log("nível do passe: " .. bpl .. " (" .. tostring(s2) .. ")")
-  end
-  return acc or tonumber(Cfg.get("acc_level", "")), bpl or tonumber(Cfg.get("bp_level", ""))
+  return validLevel(tonumber(Cfg.get("acc_level", ""))), validLevel(tonumber(Cfg.get("bp_level", "")))
 end
+
 function Session.get()
   return tonumber(Cfg.get("sess_gold", "0")) or 0, tonumber(Cfg.get("sess_crystals", "0")) or 0
 end
@@ -1157,10 +1092,9 @@ function Session.add(gold, crystals)
   Cfg.set("sess_gold", g + (tonumber(gold) or 0))
   Cfg.set("sess_crystals", c + (tonumber(crystals) or 0))
 end
+
 -- ============================================================
---  WEBHOOK — EDITE O EMBED AQUI
---  Fim de partida = Webhook.finish (título, descrição, fields)
---  Início de partida = Webhook.begin / Webhook.base
+--  WEBHOOK — layout dos embeds: Webhook.begin / Webhook.finish
 --  Textos PT/EN = STRINGS.pt / STRINGS.en (chaves wh*)
 -- ============================================================
 Webhook.matchActive, Webhook.resultSent, Webhook.startedAt = false, false, 0
@@ -1182,33 +1116,6 @@ function Webhook.post(embed)
     end
   end)
 end
-function Webhook.send(kind, color, fields)
-  Webhook.post({
-    title = "Auto Farm — " .. kind, color = color, fields = fields,
-    footer = { text = "LGM " .. CONFIG.Version }, timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-  })
-end
-function Webhook.base(macro)
-  local missing = {}
-  local function v(x, label)
-    if x == nil or x == "" or x == "N/A" then missing[#missing + 1] = label; return "N/A" end
-    return tostring(x)
-  end
-  local fields = {
-    { name = "Map", value = v(Match.map or macro.map, "Map"), inline = true },
-    { name = "Mode", value = v(Match.mode or macro.mode, "Mode"), inline = true },
-    { name = "Wave", value = Wave.current >= 0 and tostring(Wave.current) or v(nil, "Wave"), inline = true },
-    { name = "Macro", value = tostring(macro.name or "?"), inline = true },
-    { name = "Speed", value = Speed.mode, inline = true },
-  }
-  return fields, missing
-end
-function Webhook.begin(macro)
-  Webhook.matchActive, Webhook.resultSent, Webhook.startedAt = true, false, os.clock()
-  local fields, missing = Webhook.base(macro)
-  if #missing > 0 then fields[#fields + 1] = { name = "⚠ Faltando", value = table.concat(missing, ", "), inline = false } end
-  Webhook.send("Match Start", 0x5865F2, fields)
-end
 function Webhook.guiReward(key)
   local g = pgFind("Interface.GameOverScreen")
   if not g then return nil end
@@ -1220,21 +1127,47 @@ function Webhook.guiReward(key)
   end
   return nil
 end
-local function fmtNum(n)
-  if type(n) ~= "number" then return "N/A" end
-  local s = tostring(math.floor(n + 0.5))
-  local k
-  repeat
-    s, k = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
-  until k == 0
-  return s
+local function whValue(x)
+  if x == nil or x == "" or x == "N/A" then return "N/A" end
+  return tostring(x)
 end
--- [WEBHOOK] embed de fim de partida — EDITE O LAYOUT AQUI
+local function whOverview(macro, accLevel, bpLevel)
+  local L, sep = Lang.t, "┃ "
+  local statusTxt = Recorder.active and L("whStRec") or (Replayer.active and L("whStReplay") or L("whStIdle"))
+  return table.concat({
+    sep .. L("whStatus") .. ": " .. statusTxt,
+    sep .. L("whMode") .. ": " .. whValue(Match.mode or macro.mode),
+    sep .. L("whMap") .. ": " .. whValue(Match.map or macro.map),
+    sep .. L("whAccLevel") .. ": " .. (accLevel and tostring(accLevel) or "N/A"),
+    sep .. L("whBpLevel") .. ": " .. (bpLevel and tostring(bpLevel) or "N/A"),
+  }, "\n")
+end
+function Webhook.begin(macro)
+  Webhook.matchActive, Webhook.resultSent, Webhook.startedAt = true, false, os.clock()
+  local L = Lang.t
+  local okL, accLevel, bpLevel = pcall(Levels.update)
+  if not okL then accLevel, bpLevel = nil, nil end
+  local sGold, sCrystals = Session.get()
+  Webhook.post({
+    title = "Auto Farm — " .. L("whStart"),
+    description = LocalPlayer.Name,
+    color = 0x5865F2,
+    fields = {
+      { name = L("whOverview"), value = whOverview(macro, accLevel, bpLevel), inline = false },
+      { name = L("whSession"), value = string.format("%s: %s | %s: %s",
+          L("whGold"), fmtNum(sGold), L("whCrystals"), fmtNum(sCrystals)), inline = false },
+      { name = L("whState"), value = L("whInMatch"), inline = false },
+    },
+    footer = { text = "LGM " .. CONFIG.Version },
+    timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+  })
+end
 function Webhook.finish(macro, result, sure)
-  if Webhook.resultSent or not Webhook.matchActive then return end
+  if Webhook.resultSent then return end
   Webhook.resultSent = true
+  if (Webhook.startedAt or 0) == 0 then Webhook.startedAt = os.clock() end
   Match.fillFromGui()
-  local L, me = Lang.t, LocalPlayer.Name
+  local L, me, uid = Lang.t, LocalPlayer.Name, LocalPlayer.UserId
   local d = Match.endData
   if DEBUG then
     if type(d) == "table" then
@@ -1243,14 +1176,34 @@ function Webhook.finish(macro, result, sure)
       log("endData ausente (recompensas só pela GUI)")
     end
   end
-  local function pick(key)
-    local m = d and d[key]
+  local function mine(m)
     if type(m) ~= "table" then return nil end
-    local v = m[me]
-    if v == nil then v = m[LocalPlayer.UserId] end
-    if v == nil then v = m[tostring(LocalPlayer.UserId)] end
-    return tonumber(v)
+    local x = m[me]
+    if x == nil then x = m[uid] end
+    if x == nil then x = m[tostring(uid)] end
+    return x
   end
+  if type(d) == "table" then
+    -- resultado confirmado pelo servidor
+    if type(d.Victory) == "boolean" then
+      result, sure = (d.Victory and "victory" or "defeat"), true
+    end
+    -- cristais com bônus
+    if mine(d.PlayerNameToCrystalsMap) ~= nil then
+      d.PlayerNameToBaseCrystalsMap = d.PlayerNameToCrystalsMap
+    end
+    -- na derrota, o que faltar vira 0 em vez de N/A
+    if result == "defeat" then
+      for _, p in ipairs({
+        { "PlayerNameToGoldMap", "gold" }, { "PlayerNameToXPMap", "xp" }, { "PlayerNameToBaseCrystalsMap", "crystal" },
+      }) do
+        local m = d[p[1]]
+        if m == nil then m = {}; d[p[1]] = m end
+        if type(m) == "table" and mine(m) == nil and Webhook.guiReward(p[2]) == nil then m[me] = 0 end
+      end
+    end
+  end
+  local function pick(key) return tonumber(mine(d and d[key])) end
   local gold, xp, crystals = pick("PlayerNameToGoldMap"), pick("PlayerNameToXPMap"), pick("PlayerNameToBaseCrystalsMap")
   if gold == nil then gold = Webhook.guiReward("gold") end
   if xp == nil then xp = Webhook.guiReward("xp") end
@@ -1258,24 +1211,11 @@ function Webhook.finish(macro, result, sure)
   Session.add(gold, crystals)
   local sGold, sCrystals = Session.get()
   local accLevel, bpLevel = Levels.update()
-  local function v(x)
-    if x == nil or x == "" or x == "N/A" then return "N/A" end
-    return tostring(x)
-  end
-  local statusTxt = Recorder.active and L("whStRec") or (Replayer.active and L("whStReplay") or L("whStIdle"))
   local resultTxt = (result == "victory" and L("whWin")) or (result == "defeat" and L("whLose")) or L("whEnd")
   local resultLine = resultTxt .. (sure and "" or (" (" .. L("whUnsure") .. ")"))
   local secs = (d and type(d.TimeElapsed) == "number") and d.TimeElapsed or (os.clock() - Webhook.startedAt)
   secs = math.max(0, math.floor(secs))
   local timeTxt = string.format("%dm %ds", math.floor(secs / 60), secs % 60)
-  local sep = "┃ "
-  local overview = table.concat({
-    sep .. L("whStatus") .. ": " .. statusTxt,
-    sep .. L("whMode") .. ": " .. v(Match.mode or macro.mode),
-    sep .. L("whMap") .. ": " .. v(Match.map or macro.map),
-    sep .. L("whAccLevel") .. ": " .. (accLevel and tostring(accLevel) or "N/A"),
-    sep .. L("whBpLevel") .. ": " .. (bpLevel and tostring(bpLevel) or "N/A"),
-  }, "\n")
   local rewards = string.format("%s: %s | %s: %s | %s: %s",
     L("whGold"), fmtNum(gold), L("whCrystals"), fmtNum(crystals), L("whXP"), fmtNum(xp))
   local totals = string.format("%s: %s | %s: %s", L("whGold"), fmtNum(sGold), L("whCrystals"), fmtNum(sCrystals))
@@ -1286,7 +1226,7 @@ function Webhook.finish(macro, result, sure)
     description = me,
     color = color,
     fields = {
-      { name = L("whOverview"), value = overview, inline = false },
+      { name = L("whOverview"), value = whOverview(macro, accLevel, bpLevel), inline = false },
       { name = L("whRewards"), value = rewards, inline = false },
       { name = L("whSession"), value = totals, inline = false },
       { name = L("whState"), value = L("whReturning"), inline = false },
@@ -1298,81 +1238,14 @@ function Webhook.finish(macro, result, sure)
   })
   Webhook.matchActive = false
 end
+
 -- ============================================================
---  LOBBY (remotes)
+--  LOBBY
 -- ============================================================
 Lobby.party = nil
 function Lobby.setup()
   Net.on("PartyDataUpdate", function(d) if type(d) == "table" then Lobby.party = d end end)
 end
-local function abort() return (not Replayer.active) or Replayer.stopFlag or UNLOADED end
--- ============================================================
---  [READY] DESATIVADO — estava atrasando lobby e votação.
---  Mantido no arquivo mas sem chamada em Replayer.cycle.
--- ============================================================
-function Ready.wait()
-  if Ready.doneJob == game.JobId then return true end
-  local t0 = os.clock()
-  local function left() return CONFIG.ReadyMaxWait - (os.clock() - t0) end
-  Toast.show(Lang.t("waitLoad"), 3)
-  while not game:IsLoaded() and left() > 0 and not abort() do task.wait(0.25) end
-  if abort() then return false end
-  local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", math.max(left(), 1))
-  if not pg then log("ready: sem PlayerGui"); return not abort() end
-  if IN_MATCH then
-    pg:WaitForChild("Interface", clamp(left(), 1, 15))
-  end
-  if abort() then return false end
-  if IN_LOBBY then
-    local t = os.clock()
-    while os.clock() - t < 15 and left() > 0 and not abort() do
-      local ch = LocalPlayer.Character
-      if ch and ch:FindFirstChild("HumanoidRootPart") then break end
-      task.wait(0.25)
-    end
-  end
-  local need = IN_LOBBY
-    and { "ClientChangePartyTypeRequest", "ClientChangePartyMapRequest", "ClientStartGameRequest" }
-    or { "MapOverride", "MapVoteCast", "MapVoteReady", "PlaceTower" }
-  local root = Net.root()
-  if root then
-    local t = os.clock()
-    for _, n in ipairs(need) do
-      while not root:FindFirstChild(n) and os.clock() - t < 20 and left() > 0 and not abort() do task.wait(0.25) end
-    end
-  end
-  if abort() then return false end
-  local function loadingVisible()
-    for _, g in ipairs(pg:GetChildren()) do
-      if g:IsA("ScreenGui") and g.Enabled then
-        local n = g.Name:lower()
-        if n:find("loading", 1, true) or n:find("loadscreen", 1, true) then return true end
-      end
-    end
-    return false
-  end
-  local tl = os.clock()
-  while loadingVisible() and os.clock() - tl < 15 and left() > 0 and not abort() do task.wait(0.3) end
-  local last, stable, ts = -1, 0, os.clock()
-  while stable < 1.5 and os.clock() - ts < 6 and left() > 0 and not abort() do
-    local c = #pg:GetDescendants()
-    if c == last then stable = stable + 0.5 else stable = 0; last = c end
-    task.wait(0.5)
-  end
-  if IN_LOBBY then
-    local tp = os.clock()
-    while not Lobby.party and os.clock() - tp < 8 and left() > 0 and not abort() do task.wait(0.25) end
-    log("ready: party", Lobby.party and "ok" or "sem dados (seguindo)")
-  end
-  if abort() then return false end
-  task.wait(IN_LOBBY and CONFIG.ReadySettleLobby or CONFIG.ReadySettleMatch)
-  if abort() then return false end
-  Ready.doneJob = game.JobId
-  log(string.format("ready: pronto em %.1fs", os.clock() - t0))
-  return true
-end
--- [FIX-VOTO] lobby sem espera de loading: só garante remotes (máx 3s) e tenta na hora.
--- Se a party não responde, tenta de novo em 5s (antes era 40s parado).
 function Lobby.start(macro)
   local raw = trim(macro.mode or "")
   local diff = Detector.normalizeMode(raw)
@@ -1418,6 +1291,7 @@ function Lobby.start(macro)
   end
   return false
 end
+
 -- ============================================================
 --  CODEC (argumentos de habilidades com mira)
 -- ============================================================
@@ -1511,6 +1385,7 @@ function Codec.decList(s)
   for i, tk in ipairs(toks) do out[i] = Codec.dec(tk) end
   return out
 end
+
 -- ============================================================
 --  RECORDER (espiona remotes via __namecall)
 -- ============================================================
@@ -1521,7 +1396,7 @@ function Recorder.add(typ, data)
   Recorder.events[#Recorder.events + 1] = ev
   return ev
 end
-Recorder.handlers.PlaceTower = function(first, name, pos, rot)
+Recorder.handlers.PlaceTower = function(_, name, pos, rot)
   if type(name) ~= "string" or typeof(pos) ~= "Vector3" then return end
   local n = Reg.nextNum
   Reg.nextNum = n + 1
@@ -1529,14 +1404,6 @@ Recorder.handlers.PlaceTower = function(first, name, pos, rot)
   ev.n, ev.tname = n, name
   Reg.add({ n = n, name = name, pos = pos, rot = rot or 0, ups = {}, alive = true })
   Net.pushPending(n)
-  if not Recorder.loggedArg1 then
-    Recorder.loggedArg1 = true
-    local a1, c1, t1 = first, os.clock(), tick()
-    task.defer(function()
-      local okS, st = pcall(function() return Workspace:GetServerTimeNow() end)
-      log("PlaceTower arg1:", typeof(a1), tostring(a1), "| os.clock:", c1, "| tick:", t1, "| servidor:", okS and st or "?")
-    end)
-  end
 end
 Recorder.handlers.TowerUpgradeRequest = function(id, path, qty)
   local n = Reg.byId[id]
@@ -1653,7 +1520,6 @@ function Recorder.start()
   Recorder.events, Recorder.upQ, Recorder.unknown, Recorder.confirmed = {}, {}, 0, 0
   Recorder.skipFirst, Recorder.skipOn, Recorder.skipWaves = nil, false, {}
   Recorder.startWave = math.max(Wave.current, 0)
-  Recorder.loggedArg1 = false
   Net.pendQ = {}
   Recorder.active = true
   G.TDX_SPY.active = true
@@ -1708,12 +1574,11 @@ function Recorder.stop()
   Gui.refresh(true)
   Gui.refreshMacros()
 end
+
 -- ============================================================
 --  REPLAYER
 -- ============================================================
-Replayer.active, Replayer.stopFlag, Replayer.running, Replayer.token = false, false, false, 0
-Replayer.warned = {}
-Replayer.skipOn = false
+Replayer.warned, Replayer.skipOn = {}, false
 local function warnOnce(key, msg, dur)
   if Replayer.warned[key] then return end
   Replayer.warned[key] = true
@@ -1722,13 +1587,20 @@ end
 local function retryDelay(n)
   return math.min(CONFIG.ReplaceRetry * 1.5 ^ (n - 1), 2) + rand(0, 0.25)
 end
--- [FIX-VOTO] guarda o retorno do servidor para aparecer no log do place
+-- se o servidor responde nil mas a torre aparece, NÃO coloca de novo (evita duplicar)
 function Replayer.placeOnce(tw)
   return Act.run(function()
     local startAt = os.clock()
     tw.idAt = 0
     local entry = Net.pushPending(tw.n)
     local ok, res = Net.invoke("PlaceTower", os.clock(), tw.name, tw.pos, tw.rot or 0)
+    if res == nil then
+      local t = os.clock()
+      while os.clock() - t < 3.5 do
+        if tw.idAt >= startAt then ok, res = true, true; break end
+        task.wait(0.1)
+      end
+    end
     if not (ok and res == true) then
       Net.dropPending(entry)
       Replayer.lastPlaceErr = "ok=" .. tostring(ok) .. " res=" .. tostring(res)
@@ -1765,19 +1637,32 @@ function Replayer.place(tw, maxWait, halt)
   end
   return false
 end
+-- confirmação tardia conta como sucesso (não reenvia) e espera mais entre falhas
 function Replayer.upgradeOnce(tw, path, qty)
-  return Act.run(function()
+  if not tw.id then return false end
+  if tw.upSentAt and (Net.upAt[tw.id] or 0) >= tw.upSentAt then
+    tw.upSentAt = nil
+    return true
+  end
+  local ok = Act.run(function()
     local t0 = os.clock()
+    tw.upSentAt = t0
     Net.fire("TowerUpgradeRequest", tw.id, path, qty)
     while os.clock() - t0 < CONFIG.UpgradeConfirmWait do
-      if (Net.upAt[tw.id] or 0) >= t0 then return true end
+      if (Net.upAt[tw.id] or 0) >= t0 then tw.upSentAt = nil; return true end
       task.wait(0.1)
     end
     return false
   end)
+  if not ok and not abort() and not Match.ended then
+    local t, lim = os.clock(), rand(1.5, 3)
+    while os.clock() - t < lim and not abort() and not Match.ended do task.wait(0.25) end
+  end
+  return ok
 end
 function Replayer.upgrade(tw, path, qty, maxWait, halt)
   halt = halt or abort
+  tw.upSentAt = nil
   local spent, attempt, lastLog = 0, 0, 0
   while not halt() and not Match.ended do
     local a = os.clock()
@@ -1883,14 +1768,12 @@ function Replayer.runGuarded(ev)
   local t0 = os.clock()
   while not done do
     if abort() or Match.ended then
-      pcall(task.cancel, th)
-      Act.busy = false
+      pcall(task.cancel, th); freeIfDead()
       return false
     end
     if os.clock() - t0 > CONFIG.EventTimeout then
       log("evento travado por " .. CONFIG.EventTimeout .. "s (" .. tostring(ev.type) .. ") — cancelado, seguindo")
-      pcall(task.cancel, th)
-      Act.busy = false
+      pcall(task.cancel, th); freeIfDead()
       return false
     end
     task.wait(0.1)
@@ -1917,10 +1800,10 @@ function Replayer.runEvents(macro)
     Replayer.runGuarded(ev)
   end
 end
+
 -- ============================================================
 --  AUTO REPLACE
 -- ============================================================
-AutoReplace.running = false
 function AutoReplace.waitFor(tw)
   local k = Reg.kindOf(tw.name)
   if k == "rebuild" then return CONFIG.RebuildWait end
@@ -1965,107 +1848,86 @@ function AutoReplace.rescan()
     if tw.dead and not tw.replacing and not tw.sold then AutoReplace.schedule(tw) end
   end
 end
-function Match.startEndWatch()
-  Match.watchToken += 1
-  local my = Match.watchToken
-  task.spawn(function()
-    local hits = 0
-    while not UNLOADED and Match.watchToken == my and not Match.ended and not abort() do
-      task.wait(1.5)
-      if pcall(Match.endedByGui) and Match.endedByGui() then hits += 1 else hits = 0 end
-      if hits >= 2 then
-        Match.ended, Match.endAt = true, os.clock()
-        log("fim de partida detectado pela GUI")
-      end
-    end
-  end)
+
+-- ============================================================
+--  REPLAYER · partida / ciclo / play / stop
+-- ============================================================
+local function voteConfirmed(target)
+  if not target or target == "" or target == "N/A" then return false end
+  local v = Match.vote
+  local m = v and v.PlayerNameToHasOverridenMap
+  return type(m) == "table" and m[LocalPlayer.Name] == true
 end
-function Match.chooseMap(target)
-  local function vf(name, ...)
-    local ok = Net.fire(name, ...)
-    if not ok then log("remote falhou: " .. name) end
-    return ok
-  end
-  if not target or target == "" or target == "N/A" then
-    vf("MapVoteReady")
-    return
-  end
-  local me = LocalPlayer.Name
+local function reVote(target)
   for _, nm in ipairs(Match.optionNames(Match.vote)) do
     if nm:lower() == target:lower() then target = nm; break end
   end
-  log("votando mapa: " .. target .. " | estado: " .. dump(Match.vote))
-  local function overridden()
-    local v = Match.vote
-    return v and type(v.PlayerNameToHasOverridenMap) == "table" and v.PlayerNameToHasOverridenMap[me] == true
-  end
-  vf("MapOverride", target)
-  local t0 = os.clock()
-  while os.clock() - t0 < 4 and not abort() do
-    if overridden() then break end
-    task.wait(0.2)
-  end
-  if not overridden() and Match.vote then
-    Toast.show(Lang.t("overrideFail"), 4)
-    for _ = 1, 6 do
-      if abort() then return end
-      local has = false
-      for _, nm in ipairs(Match.optionNames(Match.vote)) do if nm == target then has = true end end
-      if has or (Match.vote.MapChangesRemaining or 0) <= 0 then break end
-      local before = Match.vote
-      vf("MapChangeVoteCast", true)
-      local w = os.clock()
-      while os.clock() - w < 3 and Match.vote == before and not abort() do task.wait(0.15) end
-    end
-  end
-  vf("MapVoteCast", target)
+  Net.fire("MapVoteCast", target)
   task.wait(0.6)
-  vf("MapVoteReady")
+  Net.fire("MapVoteReady")
 end
 function Replayer.matchRun(macro)
   Reg.reset()
   Replayer.warned = {}
+  Match.assumed = false
   Match.startEndWatch()
+  local tries = 0
   if not Match.ended then
-    local function running() return Match.state == "Running" or Wave.current >= 1 end
-    -- [FIX-VOTO] avisa quando a votação foi pulada porque a partida já começou
-    if running() then
-      log("votação pulada: partida já começou (wave " .. tostring(Wave.current) .. ", state " .. tostring(Match.state) .. ")")
-    end
-    local t0, blind = os.clock(), false
-    while not abort() and not Match.ended and not running() and os.clock() - t0 < 45 do
-      if Match.vote or Match.voting() then
-        log("votação detectada")
-        Match.chooseMap(macro.map)
-        break
+    local target = macro.map
+    local hasTarget = target and target ~= "" and target ~= "N/A"
+    local maxTries = hasTarget and 4 or 1
+    if Match.live() then
+      log("votação pulada: partida já começou (wave " .. tostring(Wave.current) .. ")")
+    else
+      local t0, lastTry = os.clock(), 0
+      while not abort() and not Match.ended and not Match.live() and os.clock() - t0 < 60 do
+        local detected = (Match.vote ~= nil) or Match.voting()
+        if tries < maxTries and (os.clock() - lastTry) >= 6 and not voteConfirmed(target) then
+          if tries == 0 and (detected or os.clock() - t0 > 12) then
+            tries = 1
+            log("votação: tentativa 1 (" .. (detected and "detectada" or "às cegas") .. ")")
+            Match.chooseMap(macro.map)
+            lastTry = os.clock()
+          elseif tries >= 1 and hasTarget and detected then
+            tries += 1
+            log("votação: tentativa " .. tries .. " (detectada)")
+            reVote(target)
+            lastTry = os.clock()
+          end
+        end
+        task.wait(0.25)
       end
-      if not blind and os.clock() - t0 > 12 then
-        blind = true
-        log("sem sinal da votação, tentando às cegas")
-        Match.chooseMap(macro.map)
+    end
+    if abort() then return end
+    local t1 = os.clock()
+    while not abort() and not Match.ended and not Match.live() and os.clock() - t1 < 90 do task.wait(0.3) end
+    if abort() then return end
+    if not Match.ended and not Match.live() then
+      Match.assumed = true
+      log("partida assumida como iniciada (sem sinal do servidor)")
+    end
+    if not Match.ended then
+      log("começando | estado: " .. tostring(Match.state) .. " | mapa: " .. tostring(Match.map) .. " | votos: " .. tries)
+      if Match.map and macro.map ~= "N/A" and Match.map:lower() ~= macro.map:lower() then
+        Toast.show(Lang.t("mapFail") .. tostring(Match.map), 5)
       end
-      task.wait(0.25)
+      if Speed.mode ~= "OFF" then task.spawn(Speed.setMode, Speed.mode) end
+      Replayer.skipOn = false
+      AutoSkip.set(false)
+      local t2 = os.clock()
+      while not abort() and Wave.current < 0 and os.clock() - t2 < 30 do Wave.sync(); task.wait(0.3) end
+      if Wave.current < 0 then Wave.set(0) end
+      while not abort() and not Match.ended and Wave.current < macro.startWave do Wave.sync(); task.wait(0.3) end
+      if abort() then return end
+      Webhook.begin(macro)
+      Replayer.runEvents(macro)
+      if abort() then
+        log("replay interrompido (stop/descarregado) antes do fim dos eventos")
+        return
+      end
+      log("todos os eventos executados, aguardando o fim da partida")
+      while not abort() and not Match.ended do task.wait(0.5) end
     end
-    if abort() then return end
-    t0 = os.clock()
-    while not abort() and not Match.ended and os.clock() - t0 < 180
-      and not (Match.state == "Running" or Wave.current >= 0) do task.wait(0.3) end
-    if abort() then return end
-    if Match.map and macro.map ~= "N/A" and Match.map:lower() ~= macro.map:lower() then
-      Toast.show(Lang.t("mapFail") .. tostring(Match.map), 5)
-    end
-    if Speed.mode ~= "OFF" then task.spawn(Speed.setMode, Speed.mode) end
-    Replayer.skipOn = false
-    AutoSkip.set(false)
-    t0 = os.clock()
-    while not abort() and Wave.current < 0 and os.clock() - t0 < 30 do Wave.sync(); task.wait(0.3) end
-    if Wave.current < 0 then Wave.set(0) end
-    while not abort() and not Match.ended and Wave.current < macro.startWave do Wave.sync(); task.wait(0.3) end
-    if abort() then return end
-    Webhook.begin(macro)
-    Replayer.runEvents(macro)
-    log("todos os eventos executados, aguardando o fim da partida")
-    while not abort() and not Match.ended do task.wait(0.5) end
   end
   if abort() then return end
   Replayer.finishMatch(macro)
@@ -2093,8 +1955,6 @@ function Replayer.finishMatch(macro)
   end
 end
 function Replayer.cycle(macro)
-  -- [FIX-VOTO] sem Ready.wait: lobby não espera e votação começa na hora.
-  -- if not Ready.wait() then return end
   if IN_LOBBY then
     Toast.show(Lang.t("lobbyStart"), 3)
     Loadout.apply(macro)
@@ -2172,12 +2032,96 @@ function Replayer.play(name, resumed)
   end)
 end
 function Replayer.stop(keepResume)
+  -- loga quem chamou (ajuda a descobrir o que parou o replay)
+  local tb = (debug and debug.traceback and debug.traceback("", 2)) or ""
+  log("Replayer.stop | keepResume=" .. tostring(keepResume) .. "\n" .. tb)
   Replayer.stopFlag = true
   Replayer.active = false
   if not keepResume then Cfg.set("replay_on", "off") end
   Gui.refresh(true)
   Gui.updateRows()
 end
+
+-- ============================================================
+--  HUMANIZER (WASD de vez em quando durante o replay)
+-- ============================================================
+Human.enabled = true
+Human.held = {}
+Human.DIRS = {
+  W = { Enum.KeyCode.W, Vector3.new(0, 0, -1), "S" },
+  S = { Enum.KeyCode.S, Vector3.new(0, 0, 1), "W" },
+  A = { Enum.KeyCode.A, Vector3.new(-1, 0, 0), "D" },
+  D = { Enum.KeyCode.D, Vector3.new(1, 0, 0), "A" },
+}
+Human.NAMES = { "W", "A", "S", "D" }
+pcall(function() Human.vim = game:GetService("VirtualInputManager") end)
+function Human.key(kc, down)
+  if Human.vim then
+    local ok = pcall(function() Human.vim:SendKeyEvent(down, kc, false, game) end)
+    if ok then return true end
+  end
+  local fn
+  if down then fn = keypress else fn = keyrelease end
+  if fn then return (pcall(fn, kc.Value)) end
+  return false
+end
+function Human.releaseAll()
+  for n in pairs(Human.held) do pcall(Human.key, Human.DIRS[n][1], false) end
+  Human.held = {}
+end
+function Human.hold(names, dur)
+  local ch = LocalPlayer.Character
+  local h = ch and ch:FindFirstChildOfClass("Humanoid")
+  if not h or h.Health <= 0 then return end
+  local viaKeys = true
+  for _, n in ipairs(names) do
+    if Human.key(Human.DIRS[n][1], true) then Human.held[n] = true else viaKeys = false end
+  end
+  local t0 = os.clock()
+  while os.clock() - t0 < dur and not UNLOADED do
+    if not viaKeys then -- sem input virtual: move o Humanoid direto
+      local v = Vector3.zero
+      for _, n in ipairs(names) do v = v + Human.DIRS[n][2] end
+      pcall(function() h:Move(v, true) end)
+    end
+    task.wait()
+  end
+  for _, n in ipairs(names) do
+    if Human.held[n] then Human.key(Human.DIRS[n][1], false); Human.held[n] = nil end
+  end
+  if not viaKeys then pcall(function() h:Move(Vector3.zero, true) end) end
+end
+function Human.step()
+  local a = Human.NAMES[math.random(1, 4)]
+  local names = { a }
+  if math.random() < 0.25 then -- às vezes duas teclas (diagonal)
+    if a == "W" or a == "S" then names[2] = math.random() < 0.5 and "A" or "D"
+    else names[2] = math.random() < 0.5 and "W" or "S" end
+  end
+  local dur = rand(0.15, 0.7)
+  Human.hold(names, dur)
+  if math.random() < 0.6 then -- na maioria das vezes volta perto do lugar
+    task.wait(rand(0.2, 0.8))
+    local back = {}
+    for i, n in ipairs(names) do back[i] = Human.DIRS[n][3] end
+    Human.hold(back, dur)
+  end
+end
+function Human.start()
+  if not Human.enabled then return end
+  task.spawn(function()
+    task.wait(rand(15, 30))
+    while not UNLOADED do
+      task.wait(rand(25, 75))
+      if UNLOADED then break end
+      if Replayer.active and not Replayer.stopFlag and not Recorder.active and not UIS:GetFocusedTextBox() then
+        local ok, err = pcall(Human.step)
+        if not ok then wlog("movimento: " .. tostring(err)) end
+      end
+    end
+  end)
+end
+
 -- ============================================================
 --  GUI
 -- ============================================================
@@ -2219,32 +2163,36 @@ local function makeToggle(parent, x, text)
   }, holder)
   return { holder = holder, pill = pill, knob = knob, label = lbl, state = false }
 end
-local function makeDraggable(handle)
-  local dragging, dragStart, startPos, moved
+
+-- arrastar: clampFn(x, y) -> x, y ; onEnd(moved) quando soltar
+local function makeDraggable(handle, target, clampFn, onEnd)
+  local dragging, dragStart, startPos, moved = false, nil, nil, false
   track(handle.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
       dragging, moved = true, false
-      dragStart, startPos = input.Position, Gui.root.Position
-      input.Changed:Connect(function()
+      dragStart = Vector2.new(input.Position.X, input.Position.Y)
+      startPos = Vector2.new(target.Position.X.Offset, target.Position.Y.Offset)
+      local conn
+      conn = input.Changed:Connect(function()
         if input.UserInputState == Enum.UserInputState.End then
+          conn:Disconnect()
           dragging = false
-          if moved then Gui.userMoved = true end
+          if onEnd then onEnd(moved) end
         end
       end)
     end
   end))
   track(UIS.InputChanged:Connect(function(input)
     if not dragging then return end
-    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-      local delta = input.Position - dragStart
-      if math.abs(delta.X) + math.abs(delta.Y) > 3 then moved = true end
-      local vp = viewport()
-      local nx = clamp(startPos.X.Offset + delta.X, -CONFIG.GuiW + 90, vp.X - 90)
-      local ny = clamp(startPos.Y.Offset + delta.Y, 0, vp.Y - 44)
-      Gui.root.Position = UDim2.new(0, nx, 0, ny)
-    end
+    if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+    local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
+    if not moved and delta.Magnitude < 4 then return end -- tolerância: clique não vira arrasto
+    moved = true
+    local nx, ny = clampFn(startPos.X + delta.X, startPos.Y + delta.Y)
+    target.Position = UDim2.new(0, nx, 0, ny)
   end))
 end
+
 local function makeMacroRow(parent, index, name)
   local btn = mk("TextButton", {
     Name = "Row_" .. tostring(index), Size = UDim2.new(1, -6, 0, 30),
@@ -2257,6 +2205,7 @@ local function makeMacroRow(parent, index, name)
   btn.MouseButton1Click:Connect(function() Gui.selectMacro(name) end)
   return { btn = btn }
 end
+
 function Gui.build()
   local sg = mk("ScreenGui", {
     Name = randName(), ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 9999,
@@ -2271,9 +2220,13 @@ function Gui.build()
   Gui.root = root
   corner(root, 10)
   mk("UIStroke", { Color = THEME.border, Thickness = 1 }, root)
+
   local header = mk("Frame", { Name = "Header", Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1 }, root)
   local drag = mk("Frame", { Name = "Drag", Size = UDim2.new(1, -104, 1, 0), BackgroundTransparency = 1, Active = true }, header)
-  makeDraggable(drag)
+  makeDraggable(drag, root, function(x, y)
+    local vp = viewport()
+    return clamp(x, -CONFIG.GuiW + 90, vp.X - 90), clamp(y, 0, vp.Y - 44)
+  end, function(moved) if moved then Gui.userMoved = true end end)
   local title = mk("TextLabel", {
     Position = UDim2.new(0, 12, 0, 6), Size = UDim2.new(0, 240, 0, 22), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = THEME.text,
@@ -2291,6 +2244,7 @@ function Gui.build()
   local langBtn  = headerBtn(string.upper(Lang.code), -94)
   local minBtn   = headerBtn("—", -62)
   local closeBtn = headerBtn("X", -30, THEME.danger)
+
   local status = mk("TextLabel", {
     Position = UDim2.new(0, 12, 0, 44), Size = UDim2.new(0, 116, 0, 26), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.sub,
@@ -2306,12 +2260,10 @@ function Gui.build()
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.accentText, Text = Lang.t("rec"),
   }, root)
   corner(recBtn, 7)
-  local tClaim   = makeToggle(root, 12, Lang.t("autoClaim"))
-  local tReplace = makeToggle(root, 136, Lang.t("autoReplace"))
-  local tFast    = makeToggle(root, 260, Lang.t("fastMode"))
-  tClaim.holder.BackgroundTransparency = 0.5
-  tClaim.label.TextTransparency = 0.5
-  tClaim.pill.BackgroundTransparency = 0.5
+
+  local tReplace = makeToggle(root, 12, Lang.t("autoReplace"))
+  local tFast    = makeToggle(root, 136, Lang.t("fastMode"))
+
   local speedTitle = mk("TextLabel", {
     Position = UDim2.new(0, 12, 0, 112), Size = UDim2.new(0, 140, 0, 16), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.sub,
@@ -2338,6 +2290,7 @@ function Gui.build()
       task.spawn(Speed.setMode, opt)
     end)
   end
+
   local webLabel = mk("TextLabel", {
     Position = UDim2.new(0, 12, 0, 164), Size = UDim2.new(0, 140, 0, 14), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.sub,
@@ -2359,6 +2312,7 @@ function Gui.build()
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.accentText, Text = Lang.t("save"),
   }, root)
   corner(saveBtn, 6)
+
   local macrosBtn = mk("TextButton", {
     Position = UDim2.new(0, 12, 0, 232), Size = UDim2.new(0, 300, 0, 24), BackgroundColor3 = THEME.panel2,
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.text,
@@ -2388,14 +2342,42 @@ function Gui.build()
     Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = THEME.sub,
     TextXAlignment = Enum.TextXAlignment.Center, Text = Lang.t("footer"),
   }, root)
+
+  -- botão "L": aparece só com a janela minimizada; arraste para mover, clique para reabrir
+  local BTN = 26
+  local function clampBtn(x, y)
+    local vp = viewport()
+    return clamp(x, 0, math.max(0, vp.X - BTN)), clamp(y, 0, math.max(0, vp.Y - BTN))
+  end
+  local bx, by = 6, viewport().Y / 2
+  local sx, sy = tostring(Cfg.get("lbtn", "")):match("^(%-?%d+),(%-?%d+)$")
+  if sx then bx, by = tonumber(sx), tonumber(sy) end
+  bx, by = clampBtn(bx, by)
+  local restore = mk("TextButton", {
+    Name = "Restore", Position = UDim2.new(0, bx, 0, by), Size = UDim2.new(0, BTN, 0, BTN),
+    BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.15, BorderSizePixel = 0, AutoButtonColor = false,
+    Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = THEME.accent, Text = "L", Visible = false, ZIndex = 10,
+  }, sg)
+  corner(restore, 6)
+  mk("UIStroke", { Color = THEME.border, Thickness = 1 }, restore)
+  Gui.restoreBtn = restore
+  makeDraggable(restore, restore, clampBtn, function(moved)
+    if moved then
+      Cfg.set("lbtn", math.floor(restore.Position.X.Offset) .. "," .. math.floor(restore.Position.Y.Offset))
+    elseif Gui.minimized then
+      Gui.toggleMinimize()
+    end
+  end)
+
   Gui.refs = {
     title = title, langBtn = langBtn, minBtn = minBtn, closeBtn = closeBtn,
     status = status, wave = waveLbl, recBtn = recBtn,
-    toggles = { claim = tClaim, replace = tReplace, fast = tFast },
+    toggles = { replace = tReplace, fast = tFast },
     speedTitle = speedTitle, speedCur = speedCur, speedBtns = speedBtns,
     webLabel = webLabel, webBox = webBox, saveBtn = saveBtn,
     macrosBtn = macrosBtn, playBtn = playBtn, macroDrop = macroDrop, macroScroll = macroScroll, footer = footer,
   }
+
   closeBtn.MouseButton1Click:Connect(function() pcall(unload, true) end)
   minBtn.MouseButton1Click:Connect(function() Gui.toggleMinimize() end)
   langBtn.MouseButton1Click:Connect(function()
@@ -2405,9 +2387,6 @@ function Gui.build()
   recBtn.MouseButton1Click:Connect(function()
     if Recorder.active then Recorder.stop() else Recorder.start() end
     Gui.refresh(true)
-  end)
-  tClaim.holder.MouseButton1Click:Connect(function()
-    Toast.show(Lang.t("claimLocked"), 2)
   end)
   tReplace.holder.MouseButton1Click:Connect(function()
     AutoReplace.enabled = not AutoReplace.enabled
@@ -2436,6 +2415,7 @@ function Gui.build()
     end
     Gui.refresh(true)
   end)
+  -- clicar fora da lista de macros fecha ela
   track(UIS.InputBegan:Connect(function(input)
     if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
     if not Gui.macrosOpen then return end
@@ -2491,6 +2471,7 @@ function Gui.toggleMinimize()
   Gui.minimized = not Gui.minimized
   if Gui.minimized and Gui.macrosOpen then Gui.toggleMacros() end
   if Gui.root then Gui.root.Visible = not Gui.minimized end
+  if Gui.restoreBtn then Gui.restoreBtn.Visible = Gui.minimized end
   if Gui.minimized then Toast.show(Lang.t("minimized"), 2.5, true) end
 end
 function Gui.dropHeight()
@@ -2602,7 +2583,6 @@ function Gui.applyLang()
   r.saveBtn.Text = Lang.t("save")
   r.footer.Text = Lang.t("footer")
   r.speedTitle.Text = Lang.t("speedTitle")
-  r.toggles.claim.label.Text = Lang.t("autoClaim")
   r.toggles.replace.label.Text = Lang.t("autoReplace")
   r.toggles.fast.label.Text = Lang.t("fastMode")
   for i, opt in ipairs(CONFIG.SpeedOptions) do
@@ -2626,7 +2606,6 @@ function Gui.refresh(force)
   r.recBtn.Text = Recorder.active and Lang.t("stop") or Lang.t("rec")
   r.recBtn.BackgroundColor3 = Recorder.active and THEME.danger or THEME.accent
   r.recBtn.TextColor3 = Recorder.active and Color3.fromRGB(255, 255, 255) or THEME.accentText
-  setToggleUI(r.toggles.claim, false)
   setToggleUI(r.toggles.replace, AutoReplace.enabled)
   setToggleUI(r.toggles.fast, Fast.enabled)
   for i, opt in ipairs(CONFIG.SpeedOptions) do
@@ -2640,8 +2619,11 @@ function Gui.refresh(force)
   r.speedCur.Text = Speed.mode
   Gui.updateRows()
 end
+
 -- ============================================================
---  HOTKEYS (F7 / F8 / RightCtrl)
+--  HOTKEYS (F7 gravar · F8 parar · RightCtrl minimizar)
+--  Registrados UMA vez; o anti-repique (0.3s) é compartilhado entre
+--  ContextActionService e UserInputService.
 -- ============================================================
 local HK_NAME = randName()
 local function bindHotkeys()
@@ -2678,6 +2660,7 @@ local function bindHotkeys()
     elseif kc == Enum.KeyCode.RightControl then fire("min") end
   end))
 end
+
 -- ============================================================
 --  UNLOAD / BOOT
 -- ============================================================
@@ -2685,28 +2668,30 @@ unload = function(clearResume)
   if UNLOADED then return end
   UNLOADED = true
   Speed.alive = false
-  AutoClaim.running = false
-  AutoReplace.running = false
   Recorder.active = false
   if G.TDX_SPY then G.TDX_SPY.fn = nil; G.TDX_SPY.active = false end
   pcall(function() Replayer.stopFlag, Replayer.active = true, false end)
   if clearResume then pcall(Cfg.set, "replay_on", "off") end
   pcall(function() Fast.disable(true, true, true) end)
+  pcall(Human.releaseAll)
   for _, c in ipairs(CONNECTIONS) do pcall(function() c:Disconnect() end) end
   CONNECTIONS = {}
   pcall(function() CAS:UnbindAction(HK_NAME) end)
-  if Gui.screen then pcall(function() Gui.screen:Destroy() end) end
-  if Toast.gui then pcall(function() Toast.gui:Destroy() end) end
+  for _, g in ipairs(GUIS) do pcall(function() g:Destroy() end) end -- toda tela criada, sem sobrar órfã
+  GUIS = {}
   G.TDX_UNLOAD = nil
 end
 G.TDX_UNLOAD = function() unload(false) end
+
+local booted = false
 local function init()
+  if booted then return end -- trava: nunca monta tudo duas vezes
+  booted = true
   Cfg.load()
   Webhook.load()
   Lang.load()
   Reg.loadLearned()
   Toast.build()
-  AutoClaim.enabled = false
   AutoReplace.enabled = (Cfg.get("autoreplace", "on") == "on")
   Speed.mode = Speed.sanitize(Cfg.get("speed", "OFF"))
   local sel = Cfg.get("selected", "")
@@ -2718,8 +2703,8 @@ local function init()
     pcall(function() VirtualUser:CaptureController(); VirtualUser:ClickButton2(Vector2.new()) end)
   end))
   if IN_MATCH then Net.setupMatch() elseif IN_LOBBY then Lobby.setup() end
-  AutoClaim.start()
   Speed.startEnforcer()
+  Human.start()
   if IN_MATCH then
     task.spawn(function()
       while not UNLOADED do
@@ -2730,10 +2715,10 @@ local function init()
   end
   if IN_LOBBY then
     task.spawn(function()
-      task.wait(8)
+      task.wait(3)
       while not UNLOADED do
         pcall(Levels.update)
-        task.wait(20)
+        task.wait(5)
       end
     end)
   end
@@ -2746,18 +2731,12 @@ local function init()
   task.spawn(function()
     task.wait(1.0)
     pcall(Gui.placeSafely)
-    if resuming then
-      Gui.minimized = true
-      if Gui.root then Gui.root.Visible = false end
-    elseif Gui.root and not Gui.minimized then
-      Gui.root.Visible = true
-    end
+    if Gui.root and not Gui.minimized then Gui.root.Visible = true end
     Gui.refresh(true)
   end)
   task.delay(3, function() pcall(Gui.placeSafely) end)
   task.delay(6, function() pcall(Gui.placeSafely) end)
   if resuming then
-    -- [FIX-VOTO] retoma em 1s (era 3s) para não perder a votação
     task.delay(1, function() if not UNLOADED then Replayer.play(resumeName, true) end end)
   end
   task.spawn(function()
@@ -2767,909 +2746,7 @@ local function init()
       pcall(Gui.refresh)
     end
   end)
-  Toast.show(Lang.t("loaded"), 4.5)
+  Toast.show(Lang.t("loaded"), 4.5, true)
 end
--- ============================================================
---  [FIX3] movimento humano (WASD) · nível do passe · diagnósticos
--- ============================================================
-do
-  log("build: fix3")
 
-  -- 1) MOVIMENTO: de vez em quando segura W/A/S/D por instantes durante o replay
-  local HUMANIZE = true      -- false desliga
-  local MOVE_MIN, MOVE_MAX = 25, 75   -- segundos entre movimentos (aleatório)
-  local VIM
-  pcall(function() VIM = game:GetService("VirtualInputManager") end)
-  local DIRS = {
-    W = { Enum.KeyCode.W, Vector3.new(0, 0, -1), "S" },
-    S = { Enum.KeyCode.S, Vector3.new(0, 0, 1), "W" },
-    A = { Enum.KeyCode.A, Vector3.new(-1, 0, 0), "D" },
-    D = { Enum.KeyCode.D, Vector3.new(1, 0, 0), "A" },
-  }
-  local NAMES = { "W", "A", "S", "D" }
-  local held = {}
-  local function keyEvent(kc, down)
-    if VIM then
-      local ok = pcall(function() VIM:SendKeyEvent(down, kc, false, game) end)
-      if ok then return true end
-    end
-    local fn = down and keypress or keyrelease
-    if fn then return (pcall(fn, kc.Value)) end
-    return false
-  end
-  local function humanoid()
-    local ch = LocalPlayer.Character
-    local h = ch and ch:FindFirstChildOfClass("Humanoid")
-    if h and h.Health > 0 then return h end
-    return nil
-  end
-  local function hold(names, dur)
-    local h = humanoid()
-    if not h then return end
-    local viaKeys = true
-    for _, n in ipairs(names) do
-      if keyEvent(DIRS[n][1], true) then held[n] = true else viaKeys = false end
-    end
-    local t0 = os.clock()
-    while os.clock() - t0 < dur and not UNLOADED do
-      if not viaKeys then   -- sem input virtual: move o Humanoid direto
-        local v = Vector3.zero
-        for _, n in ipairs(names) do v = v + DIRS[n][2] end
-        pcall(function() h:Move(v, true) end)
-      end
-      task.wait()
-    end
-    for _, n in ipairs(names) do
-      if held[n] then keyEvent(DIRS[n][1], false); held[n] = nil end
-    end
-    if not viaKeys then pcall(function() h:Move(Vector3.zero, true) end) end
-  end
-  local function step()
-    local a = NAMES[math.random(1, 4)]
-    local names = { a }
-    if math.random() < 0.25 then   -- às vezes duas teclas (diagonal)
-      if a == "W" or a == "S" then names[2] = math.random() < 0.5 and "A" or "D"
-      else names[2] = math.random() < 0.5 and "W" or "S" end
-    end
-    local dur = rand(0.15, 0.7)
-    hold(names, dur)
-    if math.random() < 0.6 then    -- na maioria das vezes volta perto do lugar
-      task.wait(rand(0.2, 0.8))
-      local back = {}
-      for i, n in ipairs(names) do back[i] = DIRS[n][3] end
-      hold(back, dur)
-    end
-  end
-  if HUMANIZE then
-    task.spawn(function()
-      task.wait(rand(15, 30))
-      while not UNLOADED do
-        task.wait(rand(MOVE_MIN, MOVE_MAX))
-        if UNLOADED then break end
-        if Replayer.active and not Replayer.stopFlag and not Recorder.active
-          and not UIS:GetFocusedTextBox() then
-          local ok, err = pcall(step)
-          if not ok then wlog("movimento: " .. tostring(err)) end
-        end
-      end
-    end)
-  end
-  local unloadOld = unload
-  unload = function(...)
-    for n in pairs(held) do pcall(keyEvent, DIRS[n][1], false) end
-    held = {}
-    return unloadOld(...)
-  end
-
-  -- 2) NÍVEL: endData não traz nível ("LastPassedWave" estava sendo lido como passe)
-  function Levels.fromEndData() return nil end
-  function Levels.discover()
-    local n = 0
-    local function say(...) n += 1; if n <= 60 then log(...) end end
-    for k, v in pairs(LocalPlayer:GetAttributes()) do say("atributo:", k, tostring(v)) end
-    for _, d in ipairs(LocalPlayer:GetDescendants()) do
-      if d:IsA("ValueBase") then
-        pcall(function() say("valor:", d:GetFullName(), tostring(d.Value)) end)
-      end
-    end
-    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    if pg then
-      for _, d in ipairs(pg:GetDescendants()) do
-        if d:IsA("TextLabel") then
-          local ln = d.Name:lower()
-          if ln:find("level", 1, true) or ln:find("lvl", 1, true) or ln:find("tier", 1, true) then
-            say("gui:", d:GetFullName(), "=", d.Text)
-          end
-        end
-      end
-    end
-  end
-  local updOld, cleaned, discovered = Levels.update, false, false
-  function Levels.update()
-    if not cleaned then
-      cleaned = true
-      if Cfg.get("fix_lvl1", "") ~= "1" then   -- apaga o "28" errado, uma vez só
-        Cfg.set("bp_level", "")
-        Cfg.set("fix_lvl1", "1")
-      end
-    end
-    if DEBUG and IN_LOBBY and not discovered then
-      discovered = true
-      pcall(Levels.discover)
-    end
-    return updOld()
-  end
-
-  -- 3) DIAGNÓSTICO: flag de macro no fim da partida (vale para partida manual também)
-  local setupOld = Net.setupMatch
-  function Net.setupMatch()
-    setupOld()
-    Net.on("GameStateChanged", function(st, data)
-      if st == "EndScreen" and type(data) == "table" then
-        log("macro flag:", dump(data.PlayerNameToMacroFlaggedMap))
-      end
-    end)
-  end
-
-  -- 4) DIAGNÓSTICO: dinheiro e barra de informações (para o futuro "esperar dinheiro")
-  function Match.cash()
-    local bar = pgFind("Interface.GameInfoBar")
-    if not bar then return nil end
-    for _, d in ipairs(bar:GetDescendants()) do
-      if d:IsA("TextLabel") and d.Name:lower():find("cash", 1, true) then
-        local v = numFrom(d.Text)
-        if v then return v end
-      end
-    end
-    return nil
-  end
-  local dumped = false
-  local function dumpBar()
-    if dumped or not DEBUG then return end
-    dumped = true
-    local bar = pgFind("Interface.GameInfoBar")
-    if not bar then log("GameInfoBar não encontrada"); return end
-    local n = 0
-    for _, d in ipairs(bar:GetDescendants()) do
-      if d:IsA("TextLabel") and d.Text ~= "" and n < 40 then
-        n += 1
-        log("barra:", d:GetFullName(), "=", d.Text)
-      end
-    end
-  end
-  local upOld = Replayer.upgrade
-  function Replayer.upgrade(tw, path, qty, maxWait, halt)
-    dumpBar()
-    local t0 = os.clock()
-    local ok = upOld(tw, path, qty, maxWait, halt)
-    local spent = os.clock() - t0
-    if DEBUG and spent > 8 then
-      log(string.format("upgrade torre %d demorou %.0fs (ok=%s) | dinheiro: %s",
-        tw.n, spent, tostring(ok), tostring(Match.cash())))
-    end
-    return ok
-  end
-end
--- ============================================================
---  [FIX4] votação · webhook · replay
--- ============================================================
-do
-  log("build: fix4")
-
-  STRINGS.pt.whStart, STRINGS.pt.whInMatch = "Início da Partida", "Em partida"
-  STRINGS.en.whStart, STRINGS.en.whInMatch = "Match Start", "In match"
-  CONFIG.UpgradeConfirmWait = 5
-
-  -- 1) "partida começou de verdade": só vale sinal real do servidor.
-  --    (o texto "1" da GUI durante a votação enganava o script e ele pulava a votação)
-  Match.assumed = false
-  function Match.live()
-    if Match.assumed then return true end
-    if (Wave.lastWSC or 0) > 0 then return true end
-    return false
-  end
-  local pollOld = Wave.poll
-  function Wave.poll()
-    if not Match.live() then return end
-    return pollOld()
-  end
-  local setupPrev = Net.setupMatch
-  function Net.setupMatch()
-    setupPrev()
-    Net.on("GameStateChanged", function(st) log("estado do jogo:", tostring(st)) end)
-  end
-
-  -- 2) votação com tentativas e confirmação
-  local function voteConfirmed(target)
-    if not target or target == "" or target == "N/A" then return false end
-    local v = Match.vote
-    local m = v and v.PlayerNameToHasOverridenMap
-    return type(m) == "table" and m[LocalPlayer.Name] == true
-  end
-  local function reVote(target)
-    for _, nm in ipairs(Match.optionNames(Match.vote)) do
-      if nm:lower() == target:lower() then target = nm; break end
-    end
-    Net.fire("MapVoteCast", target)
-    task.wait(0.6)
-    Net.fire("MapVoteReady")
-  end
-
-  function Replayer.matchRun(macro)
-    Reg.reset()
-    Replayer.warned = {}
-    Match.assumed = false
-    Match.startEndWatch()
-    local tries = 0
-    if not Match.ended then
-      local target = macro.map
-      local hasTarget = target and target ~= "" and target ~= "N/A"
-      local maxTries = hasTarget and 4 or 1
-      if Match.live() then
-        log("votação pulada: partida já começou (wave " .. tostring(Wave.current) .. ")")
-      else
-        local t0, lastTry = os.clock(), 0
-        while not abort() and not Match.ended and not Match.live() and os.clock() - t0 < 60 do
-          local detected = (Match.vote ~= nil) or Match.voting()
-          if tries < maxTries and (os.clock() - lastTry) >= 6 and not voteConfirmed(target) then
-            if tries == 0 and (detected or os.clock() - t0 > 12) then
-              tries = 1
-              log("votação: tentativa 1 (" .. (detected and "detectada" or "às cegas") .. ")")
-              Match.chooseMap(macro.map)
-              lastTry = os.clock()
-            elseif tries >= 1 and hasTarget and detected then
-              tries += 1
-              log("votação: tentativa " .. tries .. " (detectada)")
-              reVote(target)
-              lastTry = os.clock()
-            end
-          end
-          task.wait(0.25)
-        end
-      end
-      if abort() then return end
-      local t1 = os.clock()
-      while not abort() and not Match.ended and not Match.live() and os.clock() - t1 < 90 do task.wait(0.3) end
-      if abort() then return end
-      if not Match.ended and not Match.live() then
-        Match.assumed = true
-        log("partida assumida como iniciada (sem sinal do servidor)")
-      end
-      if not Match.ended then
-        log("começando | estado: " .. tostring(Match.state) .. " | mapa: " .. tostring(Match.map) .. " | votos: " .. tries)
-        if Match.map and macro.map ~= "N/A" and Match.map:lower() ~= macro.map:lower() then
-          Toast.show(Lang.t("mapFail") .. tostring(Match.map), 5)
-        end
-        if Speed.mode ~= "OFF" then task.spawn(Speed.setMode, Speed.mode) end
-        Replayer.skipOn = false
-        AutoSkip.set(false)
-        local t2 = os.clock()
-        while not abort() and Wave.current < 0 and os.clock() - t2 < 30 do Wave.sync(); task.wait(0.3) end
-        if Wave.current < 0 then Wave.set(0) end
-        while not abort() and not Match.ended and Wave.current < macro.startWave do Wave.sync(); task.wait(0.3) end
-        if abort() then return end
-        Webhook.begin(macro)
-        Replayer.runEvents(macro)
-        log("todos os eventos executados, aguardando o fim da partida")
-        while not abort() and not Match.ended do task.wait(0.5) end
-      end
-    end
-    if abort() then return end
-    Replayer.finishMatch(macro)
-  end
-
-  -- 3) mutex do replay: só libera à força se o dono morreu (antes liberava o de outra tarefa)
-  local function freeIfDead()
-    local h = Act.holder
-    if Act.busy and (h == nil or (type(h) == "thread" and coroutine.status(h) == "dead")) then
-      Act.busy, Act.holder = false, nil
-    end
-  end
-  function Act.run(fn)
-    local guard = 0
-    while Act.busy and guard < 600 do task.wait(0.05); guard += 1 end
-    local me = coroutine.running()
-    Act.busy, Act.holder = true, me
-    local gap = CONFIG.ActGapMin + math.random() * CONFIG.ActGapJitter - (os.clock() - Act.last)
-    if gap > 0 then task.wait(gap) end
-    local ok, res = pcall(fn)
-    Act.last = os.clock()
-    if Act.holder == me then Act.busy, Act.holder = false, nil end
-    if not ok then wlog(tostring(res)); return false end
-    return res
-  end
-  function Replayer.runGuarded(ev)
-    local done = false
-    local th = task.spawn(function()
-      local ok, err = pcall(Replayer.exec, ev)
-      if not ok then wlog("erro no evento " .. tostring(ev.type) .. ": " .. tostring(err)) end
-      done = true
-    end)
-    local t0 = os.clock()
-    while not done do
-      if abort() or Match.ended then
-        pcall(task.cancel, th); freeIfDead()
-        return false
-      end
-      if os.clock() - t0 > CONFIG.EventTimeout then
-        log("evento travado por " .. CONFIG.EventTimeout .. "s (" .. tostring(ev.type) .. ") — cancelado, seguindo")
-        pcall(task.cancel, th); freeIfDead()
-        return false
-      end
-      task.wait(0.1)
-    end
-    return true
-  end
-
-  -- 4) PLACE: se o servidor responde nil mas a torre aparece, NÃO coloca de novo (evita duplicar)
-  function Replayer.placeOnce(tw)
-    return Act.run(function()
-      local startAt = os.clock()
-      tw.idAt = 0
-      local entry = Net.pushPending(tw.n)
-      local ok, res = Net.invoke("PlaceTower", os.clock(), tw.name, tw.pos, tw.rot or 0)
-      if res == nil then
-        local t = os.clock()
-        while os.clock() - t < 3.5 do
-          if tw.idAt >= startAt then ok, res = true, true; break end
-          task.wait(0.1)
-        end
-      end
-      if not (ok and res == true) then
-        Net.dropPending(entry)
-        Replayer.lastPlaceErr = "ok=" .. tostring(ok) .. " res=" .. tostring(res)
-        return false
-      end
-      while os.clock() - startAt < CONFIG.PlaceConfirmWait do
-        if tw.idAt >= startAt then return true end
-        task.wait(0.1)
-      end
-      warnOnce("id", Lang.t("idMissing"), 5)
-      return true
-    end)
-  end
-
-  -- 5) UPGRADE: confirmação tardia conta como sucesso (não reenvia) e espera mais entre falhas
-  function Replayer.upgradeOnce(tw, path, qty)
-    if tw.upSentAt and tw.id and (Net.upAt[tw.id] or 0) >= tw.upSentAt then
-      tw.upSentAt = nil
-      return true
-    end
-    local ok = Act.run(function()
-      local t0 = os.clock()
-      tw.upSentAt = t0
-      Net.fire("TowerUpgradeRequest", tw.id, path, qty)
-      while os.clock() - t0 < CONFIG.UpgradeConfirmWait do
-        if (Net.upAt[tw.id] or 0) >= t0 then tw.upSentAt = nil; return true end
-        task.wait(0.1)
-      end
-      return false
-    end)
-    if not ok and not abort() and not Match.ended then
-      local t = os.clock()
-      local lim = rand(1.5, 3)
-      while os.clock() - t < lim and not abort() and not Match.ended do task.wait(0.25) end
-    end
-    return ok
-  end
-  local upPrev = Replayer.upgrade
-  function Replayer.upgrade(tw, ...)
-    tw.upSentAt = nil
-    return upPrev(tw, ...)
-  end
-
-  -- 6) WEBHOOK: embed de início no mesmo layout do final
-  function Webhook.begin(macro)
-    Webhook.matchActive, Webhook.resultSent, Webhook.startedAt = true, false, os.clock()
-    local L, me = Lang.t, LocalPlayer.Name
-    local okL, accLevel, bpLevel = pcall(Levels.update)
-    if not okL then accLevel, bpLevel = nil, nil end
-    local function v(x)
-      if x == nil or x == "" or x == "N/A" then return "N/A" end
-      return tostring(x)
-    end
-    local sGold, sCrystals = Session.get()
-    local sep = "┃ "
-    local overview = table.concat({
-      sep .. L("whStatus") .. ": " .. (Recorder.active and L("whStRec") or (Replayer.active and L("whStReplay") or L("whStIdle"))),
-      sep .. L("whMode") .. ": " .. v(Match.mode or macro.mode),
-      sep .. L("whMap") .. ": " .. v(Match.map or macro.map),
-      sep .. L("whAccLevel") .. ": " .. (accLevel and tostring(accLevel) or "N/A"),
-      sep .. L("whBpLevel") .. ": " .. (bpLevel and tostring(bpLevel) or "N/A"),
-    }, "\n")
-    Webhook.post({
-      title = "Auto Farm — " .. L("whStart"),
-      description = me,
-      color = 0x5865F2,
-      fields = {
-        { name = L("whOverview"), value = overview, inline = false },
-        { name = L("whSession"), value = string.format("%s: %s | %s: %s",
-            L("whGold"), fmtNum(sGold), L("whCrystals"), fmtNum(sCrystals)), inline = false },
-        { name = L("whState"), value = L("whInMatch"), inline = false },
-      },
-      footer = { text = "LGM " .. CONFIG.Version },
-      timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-    })
-  end
-
-  -- 7) WEBHOOK fim: resultado confirmado por endData.Victory, cristais com bônus,
-  --    0 em vez de N/A na derrota, e envia mesmo se o "início" não chegou a rodar
-  local finOld = Webhook.finish
-  function Webhook.finish(macro, result, sure)
-    local d = Match.endData
-    if type(d) == "table" then
-      pcall(function()
-        if type(d.Victory) == "boolean" then
-          result, sure = (d.Victory and "victory" or "defeat"), true
-        end
-        local me, uid = LocalPlayer.Name, LocalPlayer.UserId
-        local function mine(m)
-          if type(m) ~= "table" then return nil end
-          local x = m[me]
-          if x == nil then x = m[uid] end
-          if x == nil then x = m[tostring(uid)] end
-          return x
-        end
-        if mine(d.PlayerNameToCrystalsMap) ~= nil then
-          d.PlayerNameToBaseCrystalsMap = d.PlayerNameToCrystalsMap
-        end
-        if result == "defeat" then
-          for _, p in ipairs({
-            { "PlayerNameToGoldMap", "gold" },
-            { "PlayerNameToXPMap", "xp" },
-            { "PlayerNameToBaseCrystalsMap", "crystal" },
-          }) do
-            local m = d[p[1]]
-            if m == nil then m = {}; d[p[1]] = m end
-            if type(m) == "table" and mine(m) == nil and Webhook.guiReward(p[2]) == nil then m[me] = 0 end
-          end
-        end
-      end)
-    end
-    if not Webhook.matchActive and not Webhook.resultSent then
-      Webhook.matchActive = true
-      if (Webhook.startedAt or 0) == 0 then Webhook.startedAt = os.clock() end
-    end
-    return finOld(macro, result, sure)
-  end
-end
--- [FIX6] janela não inicia minimizada (Madium/PC)
-init()
-task.delay(1.5, function()
-    pcall(function()
-        if Gui and Gui.minimized and Gui.toggleMinimize then
-            Gui.toggleMinimize()
-        end
-    end)
-end)
--- [FIX7] quem parou o replay + nível do passe + discover útil
-do
-  local stopOld = Replayer.stop
-  function Replayer.stop(...)
-    local tb = (debug and debug.traceback and debug.traceback("", 2)) or ""
-    log("Replayer.stop chamado | keepResume=" .. tostring((...)) .. "\n" .. tb)
-    return stopOld(...)
-  end
-  local evOld = Replayer.runEvents
-  function Replayer.runEvents(macro)
-    evOld(macro)
-    log("runEvents terminou | abort=" .. tostring(abort()) .. " | ended=" .. tostring(Match.ended))
-  end
-
-  -- passe: não lê mais da GUI (pegava o popup de presente) e limpa o 2026 salvo
-  local fromGuiOld = Levels.fromGui
-  function Levels.fromGui(bp)
-    if bp then return nil end
-    return fromGuiOld(bp)
-  end
-  local updPrev = Levels.update
-  function Levels.update()
-    if Cfg.get("bp_level", "") == "2026" then Cfg.set("bp_level", "") end
-    return updPrev()
-  end
-
-  -- discover: só labels visíveis com level/lvl/tier, fora das skins
-  function Levels.discover()
-    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    if not pg then return end
-    local n = 0
-    for _, d in ipairs(pg:GetDescendants()) do
-      if n >= 60 then break end
-      if d:IsA("TextLabel") and d.Text ~= "" and isVisible(d) and not d:FindFirstAncestor("OnDemandResources") then
-        local ln, tx = d.Name:lower(), d.Text:lower()
-        if ln:find("level", 1, true) or ln:find("lvl", 1, true) or ln:find("tier", 1, true)
-          or tx:find("lvl", 1, true) or tx:find("level", 1, true) then
-          n += 1
-          log("gui?:", d:GetFullName(), "=", d.Text)
-        end
-      end
-    end
-  end
-  if IN_LOBBY then task.delay(30, function() pcall(Levels.discover) end) end -- 2ª passada: abra Perfil/Passe antes
-end
--- [FIX8] detecção automática: nível de conta e nível do passe
-do
-  local BLOCK = { "ondemandresources", "gifting", "giftdropdown", "pvp", "assault", "friendlybar" }
-
-  local function blocked(d)
-    local p = d
-    while p and p ~= game do
-      local n = p.Name:lower()
-      for _, b in ipairs(BLOCK) do
-        if n:find(b, 1, true) then return true end
-      end
-      p = p.Parent
-    end
-    return false
-  end
-
-  local function inPass(d)
-    local p = d
-    while p and p ~= game do
-      local n = p.Name:lower()
-      if n:find("pass", 1, true) or n:find("battle", 1, true) then return true end
-      p = p.Parent
-    end
-    return false
-  end
-
-  local function parseNum(d)
-    local t = d.Text:lower()
-    local n = t:match("^%s*lvl%.?%s*(%d+)%s*$")
-      or t:match("^%s*lv%.?%s*(%d+)%s*$")
-      or t:match("^%s*level%s*:?%s*(%d+)%s*$")
-      or t:match("^%s*tier%s*:?%s*(%d+)%s*$")
-    if not n then
-      local ln = d.Name:lower()
-      if ln:find("level", 1, true) or ln:find("lvl", 1, true) or ln:find("tier", 1, true) then
-        n = t:match("^%s*(%d+)%s*$")
-      end
-    end
-    n = n and tonumber(n)
-    if n and n >= 1 and n <= 500 then return n end
-  end
-
-  function Levels.fromGui(bp)
-    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    if not pg then return nil end
-    local best
-    for _, d in ipairs(pg:GetDescendants()) do
-      if d:IsA("TextLabel") and d.Text ~= "" and isVisible(d) and not blocked(d)
-        and (inPass(d) == (bp and true or false)) then
-        local n = parseNum(d)
-        if n and (not best or n > best) then best = n end
-      end
-    end
-    if best then
-      Cfg.set(bp and "bp_level" or "acc_level", tostring(best))
-      log((bp and "passe" or "conta") .. ": nível " .. best .. " (detectado)")
-    end
-    return best
-  end
-
-  -- relê a cada 15s no lobby (pega o nível quando Perfil/Passe estiverem visíveis)
-  if IN_LOBBY then
-    local tok = {}
-    G.LGM_LV = tok
-    task.spawn(function()
-      while G.LGM_LV == tok do
-        task.wait(15)
-        pcall(Levels.update)
-      end
-    end)
-  end
-end
-init()
--- [FIX9] toast preso + nível de conta + busca do passe
-do
-  local function sumirToast()
-    local lugares = { game:GetService("CoreGui"), LocalPlayer:FindFirstChildOfClass("PlayerGui") }
-    if gethui then table.insert(lugares, gethui()) end
-    for _, raiz in ipairs(lugares) do
-      pcall(function()
-        for _, d in ipairs(raiz:GetDescendants()) do
-          if d:IsA("TextLabel") and d.Text:find("LGM", 1, true)
-            and (d.Text:find("loaded", 1, true) or d.Text:find("carregado", 1, true)) then
-            local caixa = d.Parent
-            if caixa:IsA("Frame") and #caixa:GetChildren() <= 5
-              and not caixa:FindFirstChildOfClass("UIListLayout") then
-              caixa.Visible = false
-            else
-              d.Visible = false
-            end
-          end
-        end
-      end)
-    end
-  end
-  task.delay(4, sumirToast)
-  task.delay(10, sumirToast)
-
-  -- nível de conta: caminho exato, tirado do seu log
-  local function nivelConta()
-    local o = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    for _, nome in ipairs({ "GUI", "PlayHUD", "XPBar", "LevelBox", "LevelStack", "LevelValue" }) do
-      o = o and o:FindFirstChild(nome)
-    end
-    return o and tonumber((o.Text:gsub("%D", "")))
-  end
-
-  local ultimo
-  local function gravar(n)
-    if not n or n < 1 then return end
-    if Cfg.get("acc_level", "") ~= tostring(n) then Cfg.set("acc_level", tostring(n)) end
-    if n ~= ultimo then
-      ultimo = n
-      log("nível de conta: " .. n)
-    end
-  end
-
-  function Levels.fromGui(bp)
-    if not bp and IN_LOBBY then return nivelConta() end
-    return nil
-  end
-
-  local updAnt = Levels.update
-  function Levels.update(...)
-    local antes = tonumber(Cfg.get("acc_level", ""))
-    local r = updAnt(...)
-    gravar(IN_LOBBY and nivelConta() or antes)
-    return r
-  end
-
-  -- passe: com a tela do Passe aberta, imprime os textos dela
-  local vistos, total, amostra = {}, 0, 0
-  local function verPasse()
-    for _, d in ipairs(LocalPlayer:FindFirstChildOfClass("PlayerGui"):GetDescendants()) do
-      if total >= 50 then return end
-      if d:IsA("TextLabel") and not vistos[d] and d.Text:find("%d") and isVisible(d) then
-        local c = d:GetFullName():lower()
-        if (c:find("pass", 1, true) or c:find("season", 1, true))
-          and not c:find("gift", 1, true) and not c:find("ondemand", 1, true) then
-          local naLista = d:FindFirstAncestorOfClass("ScrollingFrame") ~= nil
-          if not naLista or amostra < 8 then
-            if naLista then amostra += 1 end
-            vistos[d] = true
-            total += 1
-            log("passe?:", d:GetFullName(), "=", d.Text)
-          end
-        end
-      end
-    end
-  end
-
-  if IN_LOBBY then
-    local tok = {}
-    G.LGM_LV = tok -- encerra o loop do FIX8, se você colou
-    task.spawn(function()
-      while G.LGM_LV == tok do
-        task.wait(5)
-        pcall(function() gravar(nivelConta()) end)
-        pcall(verPasse)
-      end
-    end)
-  end
-end
--- [FIX10] passe pelo caminho exato + toast "loaded" fora de vez
-do
-  local function pg() return LocalPlayer:FindFirstChildOfClass("PlayerGui") end
-
-  -- nível do passe: GUI.BattlePass.BattlePassDetails.LevelInfo.Current.TextLabel
-  local function passeNivel()
-    local o = pg()
-    for _, nome in ipairs({ "GUI", "BattlePass", "BattlePassDetails", "LevelInfo", "Current", "TextLabel" }) do
-      o = o and o:FindFirstChild(nome)
-    end
-    if not (o and o:IsA("TextLabel")) then return nil end
-    local n = tonumber(o.Text:match("^%s*(%d+)%s*$"))
-    if not n or n < 1 or n > 500 then return nil end
-    -- 1 pode ser o texto padrão: só confia se a tela estiver aberta
-    if n == 1 and not isVisible(o) then return nil end
-    return n
-  end
-
-  local ultimoBp
-  local function gravarPasse()
-    local n = passeNivel()
-    if not n then return end
-    if Cfg.get("bp_level", "") ~= tostring(n) then Cfg.set("bp_level", tostring(n)) end
-    if n ~= ultimoBp then
-      ultimoBp = n
-      log("nível do passe: " .. n)
-    end
-  end
-
-  local fromGuiAnt = Levels.fromGui
-  function Levels.fromGui(bp)
-    if bp then return IN_LOBBY and passeNivel() or nil end
-    return fromGuiAnt(bp)
-  end
-
-  if IN_LOBBY then
-    local tok = {}
-    G.LGM_LV = tok -- encerra os loops do FIX8/FIX9 (inclusive o que imprimia "passe?:")
-    task.spawn(function()
-      while G.LGM_LV == tok do
-        pcall(function()
-          local n = tonumber((function()
-            local o = pg()
-            for _, nome in ipairs({ "GUI", "PlayHUD", "XPBar", "LevelBox", "LevelStack", "LevelValue" }) do
-              o = o and o:FindFirstChild(nome)
-            end
-            return o and o.Text:gsub("%D", "")
-          end)())
-          if n and n >= 1 and Cfg.get("acc_level", "") ~= tostring(n) then
-            Cfg.set("acc_level", tostring(n))
-            log("nível de conta: " .. n)
-          end
-        end)
-        pcall(gravarPasse)
-        task.wait(3)
-      end
-    end)
-  end
-
-  -- toast "LGM ... loaded": esconde por 60s e mostra onde ele está
-  local avisou = false
-  local function limpar()
-    local raizes = { game:GetService("CoreGui"), pg() }
-    if gethui then table.insert(raizes, gethui()) end
-    for _, raiz in ipairs(raizes) do
-      pcall(function()
-        for _, d in ipairs(raiz:GetDescendants()) do
-          if (d:IsA("TextLabel") or d:IsA("TextButton")) then
-            local t = d.Text:lower()
-            if t:find("lgm", 1, true) and (t:find("loaded", 1, true) or t:find("carregad", 1, true)) then
-              if not avisou then
-                avisou = true
-                log("toast encontrado:", d:GetFullName())
-              end
-              local caixa = d.Parent
-              if caixa and caixa:IsA("Frame") and #caixa:GetChildren() <= 6 then
-                caixa.Visible = false
-              end
-              d.Visible = false
-            end
-          end
-        end
-      end)
-    end
-  end
-  task.spawn(function()
-    for _ = 1, 120 do
-      limpar()
-      task.wait(0.5)
-    end
-  end)
-end
--- [FIX11] RightCtrl que sempre volta + botão "L" arrastável
-do
-  local UIS = game:GetService("UserInputService")
-  local RS = game:GetService("RunService")
-
-  if type(toggleMinimize) ~= "function" or type(Gui) ~= "table" then
-    log("FIX11: toggleMinimize/Gui fora de alcance — cole este bloco no fim do arquivo")
-  else
-    -- limpa o que uma execução anterior deixou
-    local velho = G.LGM_RC
-    if velho then
-      for _, c in ipairs(velho.conns) do pcall(function() c:Disconnect() end) end
-      if velho.gui then pcall(function() velho.gui:Destroy() end) end
-    end
-    local est = { conns = {} }
-    G.LGM_RC = est
-
-    -- conta quantas vezes o toggle é chamado por tecla (diagnóstico)
-    local chamadas = 0
-    local tmOrig = toggleMinimize
-    toggleMinimize = function(...)
-      chamadas += 1
-      return tmOrig(...)
-    end
-
-    -- estado de minimizado no frame anterior (= antes dos handlers da tecla)
-    local antes = Gui.minimized
-    table.insert(est.conns, RS.Heartbeat:Connect(function() antes = Gui.minimized end))
-
-    table.insert(est.conns, UIS.InputBegan:Connect(function(input)
-      if input.KeyCode ~= Enum.KeyCode.RightControl then return end
-      local ant = antes
-      chamadas = 0
-      task.delay(0.15, function()
-        local n = chamadas
-        if Gui.minimized ~= ant then
-          log("RightCtrl: ok (handler original, " .. n .. " chamada)")
-        else
-          log("RightCtrl: handler original não resolveu (" .. n .. " chamada(s)) — forçando")
-          toggleMinimize()
-        end
-      end)
-    end))
-
-    -- botão "L" arrastável
-    local okp, pai = pcall(function() return (gethui and gethui()) or game:GetService("CoreGui") end)
-    if not okp or not pai then pai = LocalPlayer:FindFirstChildOfClass("PlayerGui") end
-
-    local sg = Instance.new("ScreenGui")
-    sg.Name = tostring(math.random(100000000, 900000000))
-    sg.ResetOnSpawn = false
-    sg.IgnoreGuiInset = true
-    sg.DisplayOrder = 999999
-
-    local TAM = 26
-    local function viewport()
-      local cam = workspace.CurrentCamera
-      return cam and cam.ViewportSize or Vector2.new(1280, 720)
-    end
-    local function limitar(x, y)
-      local vp = viewport()
-      return math.clamp(x, 0, math.max(0, vp.X - TAM)), math.clamp(y, 0, math.max(0, vp.Y - TAM))
-    end
-
-    -- posição salva ("x,y") ou meio da esquerda
-    local px, py = 6, viewport().Y / 2
-    local sx, sy = tostring(Cfg.get("lbtn", "")):match("^(%-?%d+),(%-?%d+)$")
-    if sx then px, py = tonumber(sx), tonumber(sy) end
-    px, py = limitar(px, py)
-
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.fromOffset(TAM, TAM)
-    b.Position = UDim2.fromOffset(px, py)
-    b.BackgroundColor3 = Color3.new(0, 0, 0)
-    b.BackgroundTransparency = 0.25
-    b.TextColor3 = Color3.new(1, 1, 1)
-    b.Font = Enum.Font.GothamBold
-    b.TextSize = 14
-    b.Text = "L"
-    b.AutoButtonColor = false
-    b.Visible = false
-    b.Parent = sg
-    local uc = Instance.new("UICorner")
-    uc.CornerRadius = UDim.new(0, 6)
-    uc.Parent = b
-    sg.Parent = pai
-    est.gui = sg
-
-    local arrastando, moveu = false, false
-    local iniMouse, iniPos
-
-    table.insert(est.conns, b.InputBegan:Connect(function(input)
-      if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-        arrastando, moveu = true, false
-        iniMouse = Vector2.new(input.Position.X, input.Position.Y)
-        iniPos = Vector2.new(b.Position.X.Offset, b.Position.Y.Offset)
-      end
-    end))
-
-    table.insert(est.conns, UIS.InputChanged:Connect(function(input)
-      if not arrastando then return end
-      if input.UserInputType ~= Enum.UserInputType.MouseMovement
-        and input.UserInputType ~= Enum.UserInputType.Touch then return end
-      local d = Vector2.new(input.Position.X, input.Position.Y) - iniMouse
-      if not moveu and d.Magnitude < 4 then return end -- tolerância: clique não vira arrasto
-      moveu = true
-      local x, y = limitar(iniPos.X + d.X, iniPos.Y + d.Y)
-      b.Position = UDim2.fromOffset(x, y)
-    end))
-
-    table.insert(est.conns, UIS.InputEnded:Connect(function(input)
-      if not arrastando then return end
-      if input.UserInputType ~= Enum.UserInputType.MouseButton1
-        and input.UserInputType ~= Enum.UserInputType.Touch then return end
-      arrastando = false
-      if moveu then
-        Cfg.set("lbtn", math.floor(b.Position.X.Offset) .. "," .. math.floor(b.Position.Y.Offset))
-      elseif Gui.minimized then
-        toggleMinimize() -- clique sem mover: reabre a janela
-      end
-    end))
-
-    task.spawn(function()
-      while G.LGM_RC == est do
-        b.Visible = (Gui.minimized or arrastando) and true or false
-        task.wait(0.25)
-      end
-    end)
-  end
-end
+init() -- única chamada
