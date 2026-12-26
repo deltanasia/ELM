@@ -6,7 +6,6 @@
 local G = getgenv()
 if G.TDX_UNLOAD then pcall(G.TDX_UNLOAD) end
 if not game:IsLoaded() then game.Loaded:Wait() end
-
 local Players            = game:GetService("Players")
 local UIS                = game:GetService("UserInputService")
 local CAS                = game:GetService("ContextActionService")
@@ -17,22 +16,18 @@ local Workspace          = game:GetService("Workspace")
 local ReplStorage        = game:GetService("ReplicatedStorage")
 local VirtualUser        = game:GetService("VirtualUser")
 local MarketplaceService = game:GetService("MarketplaceService")
-
 local LocalPlayer = Players.LocalPlayer
 while not LocalPlayer do task.wait(0.1); LocalPlayer = Players.LocalPlayer end
-
 local LOBBY_ID, MATCH_ID = 9503261072, 11739766412
 local IN_LOBBY, IN_MATCH = game.PlaceId == LOBBY_ID, game.PlaceId == MATCH_ID
 local UNLOADED = false
 local CONNECTIONS, GUIS = {}, {}
 local unload
 local function track(c) CONNECTIONS[#CONNECTIONS + 1] = c; return c end
-
 -- [FURTIVO] logs só aparecem com DEBUG = true (o jogo pode ler o console via LogService)
 local DEBUG = true
 local function log(...) if DEBUG then print("[LGM]", ...) end end
 local function wlog(...) if DEBUG then warn("[LGM]", ...) end end
-
 local function rand(a, b) return a + math.random() * (b - a) end
 local function viewport()
   local cam = Workspace.CurrentCamera
@@ -102,7 +97,6 @@ local function dump(v, d)
   end
   return tostring(v)
 end
-
 -- [FURTIVO] nome aleatório e parent escondido (gethui -> CoreGui -> PlayerGui)
 local function randName()
   local chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -125,7 +119,6 @@ local function mountGui(sg)
   if not done then sg.Parent = LocalPlayer:WaitForChild("PlayerGui") end
   GUIS[#GUIS + 1] = sg -- o unload destrói todas, nunca sobra tela órfã
 end
-
 -- ============================================================
 --  CONFIG / THEME
 -- ============================================================
@@ -140,13 +133,21 @@ local CONFIG = {
   ReviveTowers = {},
   RebuildTowers = {},
   PlaceConfirmWait = 4,
-  UpgradeConfirmWait = 5,
+  UpgradeConfirmWait = 2,      -- antes 5s: confirma mais rápido e retenta na hora
   InvokeTimeout = 10,
   EventTimeout = 300,
-  ActGapMin = 0.18,
-  ActGapJitter = 0.22,
-  JitterMin = 0.05,
-  JitterMax = 0.30,
+  -- modo instantâneo: PLACE e UPGRADE executam assim que a wave chega e há dinheiro,
+  -- sem esperar o segundo exato da gravação (os outros eventos seguem o tempo gravado)
+  Instant = true,
+  InstantTypes = { PLACE = true, UPGRADE = true },
+  PlaceMaxWait = 240,          -- desiste de uma torre após tanto tempo sem conseguir
+  UpgradeMaxWait = 240,
+  CashRetryMin = 0.35,         -- mínimo entre tentativas (não floodar o servidor)
+  CashRetryMax = 1.5,          -- máximo esperando o dinheiro subir
+  ActGapMin = 0.12,            -- intervalo entre ações (aumente se o jogo flagar)
+  ActGapJitter = 0.12,
+  JitterMin = 0.03,
+  JitterMax = 0.12,
   GuiRefreshInterval = 1,
   SpeedEnforceInterval = 2,
   SpeedRetryDelay = 6,
@@ -168,7 +169,6 @@ local THEME = {
   off        = Color3.fromRGB(28, 28, 34),
   border     = Color3.fromRGB(32, 32, 40),
 }
-
 -- ============================================================
 --  MODULES
 -- ============================================================
@@ -178,11 +178,10 @@ local Fast, AutoSkip, Loadout, Vip = {}, {}, {}, {}
 local Speed = { mode = "OFF", mult = 1, tries = 0, lastTry = 0 }
 local AutoReplace, Webhook, Lobby, Recorder, Replayer, Human = {}, {}, {}, {}, {}, {}
 local Levels, Session = {}, {}
+local Cash = { lastScan = -math.huge }
 local Gui = { refs = {}, macros = {}, rows = {}, minimized = false, macrosOpen = false, userMoved = false, selected = nil }
-
 Replayer.active, Replayer.stopFlag, Replayer.running, Replayer.token = false, false, false, 0
 local function abort() return (not Replayer.active) or Replayer.stopFlag or UNLOADED end
-
 -- ============================================================
 --  CFG
 -- ============================================================
@@ -210,7 +209,6 @@ function Cfg.save()
 end
 function Cfg.get(k, d) local v = Cfg.data and Cfg.data[k]; if v == nil then return d end; return v end
 function Cfg.set(k, v) Cfg.data = Cfg.data or {}; Cfg.data[k] = tostring(v); Cfg.save() end
-
 -- ============================================================
 --  LANG
 -- ============================================================
@@ -239,6 +237,7 @@ local STRINGS = {
     legacy = "Macro antigo (v1) — grave de novo",
     badPlace = "Place desconhecido — replay cancelado",
     mapFail = "Mapa diferente do macro: ",
+    noMap = "Macro sem mapa gravado — não consigo votar. Grave de novo",
     idMissing = "ID da torre não chegou (TowerSpawnTimersChanged)",
     speedFail = "Servidor não aplicou a velocidade",
     replayStart = "Replay iniciado: ",
@@ -286,6 +285,7 @@ local STRINGS = {
     legacy = "Old macro (v1) — record again",
     badPlace = "Unknown place — replay cancelled",
     mapFail = "Map differs from macro: ",
+    noMap = "Macro has no map saved — cannot vote. Record again",
     idMissing = "Tower ID did not arrive (TowerSpawnTimersChanged)",
     speedFail = "Server did not apply the speed",
     replayStart = "Replay started: ",
@@ -323,7 +323,6 @@ function Lang.t(key)
   local pack = STRINGS[Lang.code] or STRINGS.pt
   return pack[key] or STRINGS.pt[key] or key
 end
-
 -- ============================================================
 --  STORE (macros em arquivo)
 -- ============================================================
@@ -425,7 +424,6 @@ function Store.parse(content)
   end
   return m
 end
-
 -- ============================================================
 --  DETECTOR (modos do jogo)
 -- ============================================================
@@ -468,7 +466,6 @@ function Detector.resultFromText(t)
   if s:find("defeat", 1, true) or s:find("derrota", 1, true) then return "defeat" end
   return nil
 end
-
 -- ============================================================
 --  TOAST
 -- ============================================================
@@ -529,7 +526,6 @@ function Toast.show(msg, duration, fade)
     end)
   end
 end
-
 -- ============================================================
 --  FAST MODE (redução de gráficos)
 -- ============================================================
@@ -636,7 +632,6 @@ function Fast.disable(silent, keepCfg, noYield)
   end
   Fast.restoring = false
 end
-
 -- ============================================================
 --  NET (remotes) · REG (torres) · ACT (mutex) · WAVE · MATCH
 -- ============================================================
@@ -707,7 +702,6 @@ function Net.popPending()
   while #Net.pendQ > 0 and now - Net.pendQ[1].at >= 8 do table.remove(Net.pendQ, 1) end
   return table.remove(Net.pendQ, 1)
 end
-
 Reg.byNum, Reg.byId, Reg.known, Reg.order, Reg.nextNum = {}, {}, {}, {}, 1
 Reg.gen = 0
 Reg.learned = {}
@@ -743,7 +737,6 @@ function Reg.kindOf(name)
   for _, n in ipairs(CONFIG.RebuildTowers) do if n == name then return "rebuild" end end
   return Reg.learned[name]
 end
-
 -- mutex das ações do replay (só libera à força se o dono morreu)
 Act.busy, Act.last, Act.holder = false, 0, nil
 local function freeIfDead()
@@ -769,7 +762,6 @@ function Act.run(fn)
   if not ok then wlog(tostring(res)); return false end
   return res
 end
-
 function Wave.set(n)
   if type(n) ~= "number" then return end
   n = math.floor(n)
@@ -790,12 +782,13 @@ function Wave.sync()
   Wave.lastSync = os.clock()
   pcall(Wave.poll)
 end
-
 Match.state, Match.map, Match.mode, Match.lives, Match.vote = nil, nil, nil, nil, nil
 Match.ended, Match.endData, Match.assumed = false, nil, false
 Match.watchToken = 0
+-- a partida só conta como começada quando o servidor manda onda >= 1
+-- (a onda 0 ao entrar fazia o script pular a votação)
 function Match.live()
-  return Match.assumed or (Wave.lastWSC or 0) > 0
+  return Match.assumed or ((Wave.lastWSC or 0) > 0 and Wave.current >= 1)
 end
 function Match.voting()
   local g = pgFind("Interface.MapVotingScreen")
@@ -900,7 +893,6 @@ function Match.chooseMap(target)
   task.wait(0.6)
   vf("MapVoteReady")
 end
-
 -- eventos do servidor na partida
 local function onSpawnTimers(a)
   local e = type(a) == "table" and a[1]
@@ -964,7 +956,113 @@ function Net.setupMatch()
   Net.on("TowerUpgradeQueueUpdated", onUpgradeQueue)
   Net.on("TowerAliveStateChanged", onAlive)
 end
-
+-- ============================================================
+--  CASH (dinheiro da partida) — descobre sozinho onde está
+--  Serve para retentar na hora em que a grana sobe.
+-- ============================================================
+local CASH_WORDS = { "cash", "money", "coin", "dinheiro" }
+local CASH_BAD = { "cost", "price", "shop", "upgrade", "gold", "crystal", "reward" }
+local function hasWord(s, list)
+  s = tostring(s):lower()
+  for _, w in ipairs(list) do if s:find(w, 1, true) then return true end end
+  return false
+end
+local function parseMoney(text)
+  local s = tostring(text or ""):gsub(",", "")
+  local num, suf = s:match("(%d+%.?%d*)%s*([KkMmBb]?)")
+  num = tonumber(num)
+  if not num then return nil end
+  local mul = ({ k = 1e3, m = 1e6, b = 1e9 })[(suf or ""):lower()] or 1
+  return num * mul
+end
+local function isOurGui(d)
+  for _, g in ipairs(GUIS) do
+    if d:IsDescendantOf(g) then return true end
+  end
+  return false
+end
+-- nomes do próprio texto e de até 4 ancestrais: tem "cash" e não tem "cost/price/..."
+local function cashNamed(d)
+  local hit, bad, cur, g = false, false, d, 0
+  while cur and g < 5 do
+    if hasWord(cur.Name, CASH_WORDS) then hit = true end
+    if hasWord(cur.Name, CASH_BAD) then bad = true end
+    cur = cur.Parent
+    g += 1
+  end
+  return hit and not bad
+end
+function Cash.find()
+  local me = LocalPlayer
+  for k, v in pairs(me:GetAttributes()) do
+    if type(v) == "number" and hasWord(k, CASH_WORDS) then
+      return "atributo do jogador: " .. k, function() return me:GetAttribute(k) end
+    end
+  end
+  for _, d in ipairs(me:GetDescendants()) do
+    if (d:IsA("IntValue") or d:IsA("NumberValue")) and hasWord(d.Name, CASH_WORDS) then
+      return "valor: " .. d:GetFullName(), function()
+        if not d.Parent then error("sumiu") end
+        return d.Value
+      end
+    end
+  end
+  local pg = me:FindFirstChildOfClass("PlayerGui")
+  if not pg then return nil end
+  local dollars = {}
+  for _, d in ipairs(pg:GetDescendants()) do
+    if d:IsA("TextLabel") and not isOurGui(d) and isVisible(d) then
+      local t = d.Text
+      if t:match("^%s*%$?%s*[%d,%.]+%s*[KkMmBb]?%s*$") and parseMoney(t) and cashNamed(d) then
+        return "texto: " .. d:GetFullName(), function()
+          if not d.Parent then error("sumiu") end
+          return d.Text
+        end
+      end
+      if t:find("$", 1, true) and #dollars < 6 then dollars[#dollars + 1] = d:GetFullName() .. " = " .. t end
+    end
+  end
+  return nil, nil, dollars
+end
+-- scan é caro: só roda a cada 5s até achar
+function Cash.read(noScan)
+  if not IN_MATCH then return nil end
+  if not Cash.getter then
+    if noScan or os.clock() - Cash.lastScan < 5 then return nil end
+    Cash.lastScan = os.clock()
+    local label, fn, dollars = Cash.find()
+    if not fn then
+      if not Cash.warned then
+        Cash.warned = true
+        log("dinheiro: não achei fonte — vou retentar por tempo (0.6s)")
+        for _, s in ipairs(dollars or {}) do log("  texto com $: " .. s) end
+      end
+      return nil
+    end
+    Cash.getter, Cash.label = fn, label
+    log("dinheiro: fonte = " .. label)
+  end
+  local ok, v = pcall(Cash.getter)
+  if not ok then Cash.getter = nil; return nil end
+  if type(v) == "number" then return v end
+  return parseMoney(v)
+end
+function Cash.peek() return Cash.read(true) end
+-- espera entre tentativas: mínimo curto, e sai na hora que o dinheiro sobe
+function Cash.pause(maxT)
+  if not Cash.getter then maxT = math.min(maxT, 0.6) end
+  local t0 = os.clock()
+  local before = Cash.read()
+  task.wait(CONFIG.CashRetryMin)
+  while os.clock() - t0 < maxT and not UNLOADED and not Match.ended do
+    local now = Cash.read()
+    if now then
+      if not before or now < before then before = now
+      elseif now > before then return end
+    end
+    task.wait(0.1)
+  end
+end
 -- ============================================================
 --  SPEED (remote) · AUTO SKIP · LOADOUT · VIP
 -- ============================================================
@@ -1048,7 +1146,6 @@ local function macroUsesSkip(macro)
   end
   return false
 end
-
 -- ============================================================
 --  NÍVEIS (conta e passe) — lidos do lobby e guardados no config
 -- ============================================================
@@ -1058,39 +1155,58 @@ function Levels.readAccount()
   if not (o and o:IsA("TextLabel")) then return nil end
   return validLevel(tonumber(o.Text:match("^%s*(%d+)%s*$")))
 end
+-- só aceita leitura coerente: XP "a/b", "próximo" = atual + 1
 function Levels.readPass()
   local base = pgFind("GUI.BattlePass.BattlePassDetails.LevelInfo")
   if not base then return nil end
-  local c  = base:FindFirstChild("Current")
-  local nx = base:FindFirstChild("Next")
-  local xp = base:FindFirstChild("XP")
-  local cur = c  and c:FindFirstChild("TextLabel")
-  local nxt = nx and nx:FindFirstChild("TextLabel")
-  local xpl = xp and xp:FindFirstChild("TextLabel")
-  if not (cur and cur:IsA("TextLabel")) then return nil end
-
-  -- sinal de que o jogo já preencheu: não é mais texto de molde
-  local pronto = (nxt and nxt:IsA("TextLabel") and nxt.Text:match("^%s*(%d+)%s*$"))
-    or (xpl and xpl:IsA("TextLabel") and xpl.Text:find("/", 1, true))
-  if not pronto then return nil end
-
-  return validLevel(tonumber(cur.Text:match("^%s*(%d+)%s*$")))
+  local function txt(name)
+    local o = base:FindFirstChild(name)
+    o = o and o:FindFirstChild("TextLabel")
+    return (o and o:IsA("TextLabel")) and o.Text or nil
+  end
+  local cur, nxt, xp = txt("Current"), txt("Next"), txt("XP")
+  if not cur then return nil end
+  local lv = validLevel(tonumber(cur:match("^%s*(%d+)%s*$")))
+  local xs = tostring(xp or ""):gsub(",", "")
+  local a, b = xs:match("(%d+)%s*/%s*(%d+)")
+  a, b = tonumber(a), tonumber(b)
+  local nn = tonumber(tostring(nxt or ""):match("^%s*(%d+)%s*$"))
+  local ok = lv and a and b and b > 0 and a <= b and (not nn or nn == lv + 1)
+  local raw = tostring(cur) .. "|" .. tostring(nxt) .. "|" .. tostring(xp)
+  if raw ~= Levels.lastRaw then
+    Levels.lastRaw = raw
+    log(string.format("passe lido: atual=%q próximo=%q xp=%q -> %s",
+      tostring(cur), tostring(nxt), tostring(xp), ok and tostring(lv) or "recusado"))
+  end
+  return ok and lv or nil
 end
 function Levels.update()
   if IN_LOBBY then
+    if not Levels.purged then
+      Levels.purged = true
+      Cfg.set("bp_level", "") -- descarta valor velho de versões anteriores
+    end
     local acc, bp = Levels.readAccount(), Levels.readPass()
     if acc and tostring(acc) ~= Cfg.get("acc_level", "") then
       Cfg.set("acc_level", acc)
       log("nível de conta: " .. acc)
     end
-    if bp and tostring(bp) ~= Cfg.get("bp_level", "") then
-      Cfg.set("bp_level", bp)
-      log("nível do passe: " .. bp)
+    if bp then
+      if Levels.cand ~= bp then
+        Levels.cand, Levels.candAt = bp, os.clock()
+      elseif os.clock() - Levels.candAt >= 3 then -- mesmo valor por 3s
+        Levels.passReady = true
+        if tostring(bp) ~= Cfg.get("bp_level", "") then
+          Cfg.set("bp_level", bp)
+          log("nível do passe: " .. bp)
+        end
+      end
+    else
+      Levels.cand = nil
     end
   end
   return validLevel(tonumber(Cfg.get("acc_level", ""))), validLevel(tonumber(Cfg.get("bp_level", "")))
 end
-
 function Session.get()
   return tonumber(Cfg.get("sess_gold", "0")) or 0, tonumber(Cfg.get("sess_crystals", "0")) or 0
 end
@@ -1103,7 +1219,6 @@ function Session.add(gold, crystals)
   Cfg.set("sess_gold", g + (tonumber(gold) or 0))
   Cfg.set("sess_crystals", c + (tonumber(crystals) or 0))
 end
-
 -- ============================================================
 --  WEBHOOK — layout dos embeds: Webhook.begin / Webhook.finish
 --  Textos PT/EN = STRINGS.pt / STRINGS.en (chaves wh*)
@@ -1249,7 +1364,6 @@ function Webhook.finish(macro, result, sure)
   })
   Webhook.matchActive = false
 end
-
 -- ============================================================
 --  LOBBY
 -- ============================================================
@@ -1302,7 +1416,6 @@ function Lobby.start(macro)
   end
   return false
 end
-
 -- ============================================================
 --  CODEC (argumentos de habilidades com mira)
 -- ============================================================
@@ -1396,7 +1509,6 @@ function Codec.decList(s)
   for i, tk in ipairs(toks) do out[i] = Codec.dec(tk) end
   return out
 end
-
 -- ============================================================
 --  RECORDER (espiona remotes via __namecall)
 -- ============================================================
@@ -1416,14 +1528,35 @@ Recorder.handlers.PlaceTower = function(_, name, pos, rot)
   Reg.add({ n = n, name = name, pos = pos, rot = rot or 0, ups = {}, alive = true })
   Net.pushPending(n)
 end
+-- upgrade: grava + mostra no console qual torre/caminho e se o servidor confirmou
 Recorder.handlers.TowerUpgradeRequest = function(id, path, qty)
   local n = Reg.byId[id]
-  if not n then Recorder.unknown += 1; return end
-  local ev = Recorder.add("UPGRADE", string.format("%d,%d,%d,%s", n, tonumber(path) or 1, tonumber(qty) or 1, fmtMult()))
-  ev.up = { tonumber(path) or 1, tonumber(qty) or 1 }
-  local q = Recorder.upQ[id]
-  if not q then q = {}; Recorder.upQ[id] = q end
-  q[#q + 1] = ev
+  if not n then
+    Recorder.unknown += 1
+    log("upgrade ignorado: torre desconhecida (id=" .. tostring(id) .. ") — não foi colocada durante a gravação")
+    return
+  end
+  local p, q = tonumber(path) or 1, tonumber(qty) or 1
+  local ev = Recorder.add("UPGRADE", string.format("%d,%d,%d,%s", n, p, q, fmtMult()))
+  ev.up = { p, q }
+  local queue = Recorder.upQ[id]
+  if not queue then queue = {}; Recorder.upQ[id] = queue end
+  queue[#queue + 1] = ev
+  local tw = Reg.byNum[n]
+  if tw then
+    tw.upCount = tw.upCount or {}
+    tw.upCount[p] = (tw.upCount[p] or 0) + q
+    local cash = Cash.peek()
+    log(string.format("UPGRADE gravado: torre %d (%s) | caminho %d | +%d | nível do caminho: %d%s",
+      n, tostring(tw.name), p, q, tw.upCount[p], cash and (" | dinheiro: " .. fmtNum(cash)) or ""))
+    task.delay(5, function()
+      if Recorder.active and not ev.ok then
+        tw.upCount[p] = math.max(0, (tw.upCount[p] or 0) - q)
+        log(string.format("UPGRADE sem confirmação: torre %d (%s) caminho %d — provável falta de dinheiro",
+          n, tostring(tw.name), p))
+      end
+    end)
+  end
 end
 Recorder.handlers.SellTower = function(id)
   local n = Reg.byId[id]
@@ -1481,6 +1614,17 @@ Recorder.handlers.SkipWaveVoteCast = function(v)
   Recorder.add("SKIP", string.format("1,%s", fmtMult()))
   log("skip manual gravado: wave " .. w)
 end
+-- se você votar o mapa durante a gravação, o mapa é capturado
+do
+  local function guardaMapa(m)
+    if type(m) == "string" and m ~= "" and not Match.map then
+      Match.map = m
+      log("mapa capturado pelo voto: " .. m)
+    end
+  end
+  Recorder.handlers.MapVoteCast = guardaMapa
+  Recorder.handlers.MapOverride = guardaMapa
+end
 function Recorder.spy(remote, ...)
   if not Recorder.active then return end
   local h = Recorder.handlers[remote.Name]
@@ -1488,7 +1632,7 @@ function Recorder.spy(remote, ...)
 end
 function Recorder.confirmUp(id)
   if not Recorder.active then return end
-  local q = Recorder.upQ[id]
+  local q = Recorder.upQ and Recorder.upQ[id]
   local ev = q and table.remove(q, 1)
   if ev then
     ev.ok = true
@@ -1496,6 +1640,7 @@ function Recorder.confirmUp(id)
     local n = Reg.byId[id]
     local tw = n and Reg.byNum[n]
     if tw and ev.up then tw.ups[#tw.ups + 1] = ev.up end
+    log(string.format("UPGRADE confirmado pelo servidor: torre %s (%s)", tostring(n), tw and tostring(tw.name) or "?"))
   end
 end
 local function installSpy()
@@ -1534,6 +1679,9 @@ function Recorder.start()
   Net.pendQ = {}
   Recorder.active = true
   G.TDX_SPY.active = true
+  -- a gravação sempre começa com o AutoSkip desligado
+  AutoSkip.set(false)
+  Recorder.skipFirst = true
   Toast.show(Lang.t("recStarted"), 2.5)
   Gui.refresh(true)
 end
@@ -1585,7 +1733,6 @@ function Recorder.stop()
   Gui.refresh(true)
   Gui.refreshMacros()
 end
-
 -- ============================================================
 --  REPLAYER
 -- ============================================================
@@ -1630,6 +1777,7 @@ function Replayer.waitId(tw)
   while not tw.id and not abort() and not Match.ended and os.clock() - t0 < 10 do task.wait(0.2) end
   return tw.id ~= nil
 end
+-- falhou (sem dinheiro?) -> espera curta e retenta; sai da espera quando o dinheiro sobe
 function Replayer.place(tw, maxWait, halt)
   halt = halt or abort
   local spent, attempt, lastLog = 0, 0, 0
@@ -1637,18 +1785,17 @@ function Replayer.place(tw, maxWait, halt)
     local a = os.clock()
     if Replayer.placeOnce(tw) then return true end
     attempt += 1
-    local d = retryDelay(attempt)
-    spent = spent + (os.clock() - a) + d
     if attempt == 1 or os.clock() - lastLog > 15 then
       lastLog = os.clock()
-      log(string.format("colocar %s falhou (tentativa %d) [%s] — aguardando", tostring(tw.name), attempt, tostring(Replayer.lastPlaceErr or "?")))
+      log(string.format("colocar %s falhou (tentativa %d) [%s] — esperando dinheiro", tostring(tw.name), attempt, tostring(Replayer.lastPlaceErr or "?")))
     end
+    Cash.pause(CONFIG.CashRetryMax)
+    spent = spent + (os.clock() - a)
     if spent > maxWait then return false end
-    task.wait(d)
   end
   return false
 end
--- confirmação tardia conta como sucesso (não reenvia) e espera mais entre falhas
+-- confirmação tardia conta como sucesso (não reenvia)
 function Replayer.upgradeOnce(tw, path, qty)
   if not tw.id then return false end
   if tw.upSentAt and (Net.upAt[tw.id] or 0) >= tw.upSentAt then
@@ -1661,14 +1808,11 @@ function Replayer.upgradeOnce(tw, path, qty)
     Net.fire("TowerUpgradeRequest", tw.id, path, qty)
     while os.clock() - t0 < CONFIG.UpgradeConfirmWait do
       if (Net.upAt[tw.id] or 0) >= t0 then tw.upSentAt = nil; return true end
-      task.wait(0.1)
+      task.wait(0.05)
     end
     return false
   end)
-  if not ok and not abort() and not Match.ended then
-    local t, lim = os.clock(), rand(1.5, 3)
-    while os.clock() - t < lim and not abort() and not Match.ended do task.wait(0.25) end
-  end
+  if not ok then Cash.pause(CONFIG.CashRetryMax) end
   return ok
 end
 function Replayer.upgrade(tw, path, qty, maxWait, halt)
@@ -1679,14 +1823,13 @@ function Replayer.upgrade(tw, path, qty, maxWait, halt)
     local a = os.clock()
     if Replayer.upgradeOnce(tw, path, qty) then return true end
     attempt += 1
-    local d = retryDelay(attempt)
-    spent = spent + (os.clock() - a) + d
     if attempt == 1 or os.clock() - lastLog > 15 then
       lastLog = os.clock()
-      log(string.format("upgrade da torre %d sem confirmação (tentativa %d)", tw.n, attempt))
+      log(string.format("upgrade da torre %d sem confirmação (tentativa %d) — esperando dinheiro", tw.n, attempt))
     end
+    task.wait(0.1)
+    spent = spent + (os.clock() - a)
     if spent > maxWait then return false end
-    task.wait(d)
   end
   return false
 end
@@ -1733,7 +1876,7 @@ function Replayer.exec(ev)
     if not (n and f[2] and x and y and z) then log("PLACE inválido no macro, ignorado"); return end
     local tw = { n = n, name = f[2], pos = Vector3.new(x, y, z), rot = tonumber(f[6]) or 0, ups = {}, alive = false }
     Reg.add(tw)
-    if Replayer.place(tw, 90) then tw.alive = true
+    if Replayer.place(tw, CONFIG.PlaceMaxWait) then tw.alive = true
     elseif not abort() then Toast.show(Lang.t("placeFail") .. tw.name, 3) end
     return
   end
@@ -1751,7 +1894,7 @@ function Replayer.exec(ev)
   if typ == "UPGRADE" then
     local path, qty = tonumber(f[2]), tonumber(f[3])
     if path and qty then
-      if Replayer.upgrade(tw, path, qty, 90) then tw.ups[#tw.ups + 1] = { path, qty }
+      if Replayer.upgrade(tw, path, qty, CONFIG.UpgradeMaxWait) then tw.ups[#tw.ups + 1] = { path, qty }
       else log("upgrade da torre " .. n .. " desistido") end
     end
   elseif typ == "SELL" then
@@ -1795,23 +1938,27 @@ function Replayer.runEvents(macro)
   local total = #macro.events
   for i, ev in ipairs(macro.events) do
     if abort() or Match.ended then return end
+    -- a wave sempre é respeitada
     while Wave.current < ev.wave and not abort() and not Match.ended do
       Wave.sync()
       task.wait(0.2)
     end
-    while not abort() and not Match.ended and Wave.current == ev.wave do
-      local need = ev.t * (ev.mult or 1) / math.max(Speed.mult or 1, 0.1)
-      if os.clock() - Wave.startClock >= need then break end
-      task.wait(0.05)
+    -- modo instantâneo: PLACE/UPGRADE não esperam o segundo gravado, só o dinheiro
+    local instant = CONFIG.Instant and CONFIG.InstantTypes[ev.type]
+    if not instant then
+      while not abort() and not Match.ended and Wave.current == ev.wave do
+        local need = ev.t * (ev.mult or 1) / math.max(Speed.mult or 1, 0.1)
+        if os.clock() - Wave.startClock >= need then break end
+        task.wait(0.05)
+      end
     end
     if abort() or Match.ended then return end
     task.wait(rand(CONFIG.JitterMin, CONFIG.JitterMax))
     if abort() or Match.ended then return end
-    log(string.format("evento %d/%d: %s (wave %d)", i, total, ev.type, ev.wave))
+    log(string.format("evento %d/%d: %s (wave %d)%s", i, total, ev.type, ev.wave, instant and " [instantâneo]" or ""))
     Replayer.runGuarded(ev)
   end
 end
-
 -- ============================================================
 --  AUTO REPLACE
 -- ============================================================
@@ -1859,7 +2006,6 @@ function AutoReplace.rescan()
     if tw.dead and not tw.replacing and not tw.sold then AutoReplace.schedule(tw) end
   end
 end
-
 -- ============================================================
 --  REPLAYER · partida / ciclo / play / stop
 -- ============================================================
@@ -1881,6 +2027,10 @@ function Replayer.matchRun(macro)
   Reg.reset()
   Replayer.warned = {}
   Match.assumed = false
+  local mp = macro.map or "N/A"
+  log(string.format("replay na partida | mapa do macro=%s | modo=%s | onda=%s | live=%s | votação visível=%s",
+    tostring(mp), tostring(macro.mode), tostring(Wave.current), tostring(Match.live()), tostring(Match.voting())))
+  if mp == "N/A" or mp == "" then Toast.show(Lang.t("noMap"), 6) end
   Match.startEndWatch()
   local tries = 0
   if not Match.ended then
@@ -1965,9 +2115,17 @@ function Replayer.finishMatch(macro)
     end
   end
 end
+-- lobby: espera o passe ser confirmado (máx. 20s) antes de iniciar a partida
 function Replayer.cycle(macro)
   if IN_LOBBY then
     Toast.show(Lang.t("lobbyStart"), 3)
+    local t0 = os.clock()
+    while not Levels.passReady and os.clock() - t0 < 20 and not abort() do
+      pcall(Levels.update)
+      task.wait(0.5)
+    end
+    if abort() then return end
+    if not Levels.passReady then log("passe não confirmado em 20s — seguindo sem ele") end
     Loadout.apply(macro)
     task.wait(0.8)
     Lobby.start(macro)
@@ -2052,7 +2210,6 @@ function Replayer.stop(keepResume)
   Gui.refresh(true)
   Gui.updateRows()
 end
-
 -- ============================================================
 --  HUMANIZER (WASD de vez em quando durante o replay)
 -- ============================================================
@@ -2132,7 +2289,6 @@ function Human.start()
     end
   end)
 end
-
 -- ============================================================
 --  GUI
 -- ============================================================
@@ -2174,7 +2330,6 @@ local function makeToggle(parent, x, text)
   }, holder)
   return { holder = holder, pill = pill, knob = knob, label = lbl, state = false }
 end
-
 -- arrastar: clampFn(x, y) -> x, y ; onEnd(moved) quando soltar
 local function makeDraggable(handle, target, clampFn, onEnd)
   local dragging, dragStart, startPos, moved = false, nil, nil, false
@@ -2203,7 +2358,6 @@ local function makeDraggable(handle, target, clampFn, onEnd)
     target.Position = UDim2.new(0, nx, 0, ny)
   end))
 end
-
 local function makeMacroRow(parent, index, name)
   local btn = mk("TextButton", {
     Name = "Row_" .. tostring(index), Size = UDim2.new(1, -6, 0, 30),
@@ -2216,7 +2370,6 @@ local function makeMacroRow(parent, index, name)
   btn.MouseButton1Click:Connect(function() Gui.selectMacro(name) end)
   return { btn = btn }
 end
-
 function Gui.build()
   local sg = mk("ScreenGui", {
     Name = randName(), ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 9999,
@@ -2231,7 +2384,6 @@ function Gui.build()
   Gui.root = root
   corner(root, 10)
   mk("UIStroke", { Color = THEME.border, Thickness = 1 }, root)
-
   local header = mk("Frame", { Name = "Header", Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1 }, root)
   local drag = mk("Frame", { Name = "Drag", Size = UDim2.new(1, -104, 1, 0), BackgroundTransparency = 1, Active = true }, header)
   makeDraggable(drag, root, function(x, y)
@@ -2255,7 +2407,6 @@ function Gui.build()
   local langBtn  = headerBtn(string.upper(Lang.code), -94)
   local minBtn   = headerBtn("—", -62)
   local closeBtn = headerBtn("X", -30, THEME.danger)
-
   local status = mk("TextLabel", {
     Position = UDim2.new(0, 12, 0, 44), Size = UDim2.new(0, 116, 0, 26), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.sub,
@@ -2271,10 +2422,8 @@ function Gui.build()
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.accentText, Text = Lang.t("rec"),
   }, root)
   corner(recBtn, 7)
-
   local tReplace = makeToggle(root, 12, Lang.t("autoReplace"))
   local tFast    = makeToggle(root, 136, Lang.t("fastMode"))
-
   local speedTitle = mk("TextLabel", {
     Position = UDim2.new(0, 12, 0, 112), Size = UDim2.new(0, 140, 0, 16), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.sub,
@@ -2301,7 +2450,6 @@ function Gui.build()
       task.spawn(Speed.setMode, opt)
     end)
   end
-
   local webLabel = mk("TextLabel", {
     Position = UDim2.new(0, 12, 0, 164), Size = UDim2.new(0, 140, 0, 14), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.sub,
@@ -2323,7 +2471,6 @@ function Gui.build()
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.accentText, Text = Lang.t("save"),
   }, root)
   corner(saveBtn, 6)
-
   local macrosBtn = mk("TextButton", {
     Position = UDim2.new(0, 12, 0, 232), Size = UDim2.new(0, 300, 0, 24), BackgroundColor3 = THEME.panel2,
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.text,
@@ -2353,7 +2500,6 @@ function Gui.build()
     Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = THEME.sub,
     TextXAlignment = Enum.TextXAlignment.Center, Text = Lang.t("footer"),
   }, root)
-
   -- botão "L": aparece só com a janela minimizada; arraste para mover, clique para reabrir
   local BTN = 26
   local function clampBtn(x, y)
@@ -2379,7 +2525,6 @@ function Gui.build()
       Gui.toggleMinimize()
     end
   end)
-
   Gui.refs = {
     title = title, langBtn = langBtn, minBtn = minBtn, closeBtn = closeBtn,
     status = status, wave = waveLbl, recBtn = recBtn,
@@ -2388,7 +2533,6 @@ function Gui.build()
     webLabel = webLabel, webBox = webBox, saveBtn = saveBtn,
     macrosBtn = macrosBtn, playBtn = playBtn, macroDrop = macroDrop, macroScroll = macroScroll, footer = footer,
   }
-
   closeBtn.MouseButton1Click:Connect(function() pcall(unload, true) end)
   minBtn.MouseButton1Click:Connect(function() Gui.toggleMinimize() end)
   langBtn.MouseButton1Click:Connect(function()
@@ -2630,7 +2774,6 @@ function Gui.refresh(force)
   r.speedCur.Text = Speed.mode
   Gui.updateRows()
 end
-
 -- ============================================================
 --  HOTKEYS (F7 gravar · F8 parar · RightCtrl minimizar)
 --  Registrados UMA vez; o anti-repique (0.3s) é compartilhado entre
@@ -2671,7 +2814,6 @@ local function bindHotkeys()
     elseif kc == Enum.KeyCode.RightControl then fire("min") end
   end))
 end
-
 -- ============================================================
 --  UNLOAD / BOOT
 -- ============================================================
@@ -2693,7 +2835,6 @@ unload = function(clearResume)
   G.TDX_UNLOAD = nil
 end
 G.TDX_UNLOAD = function() unload(false) end
-
 local booted = false
 local function init()
   if booted then return end -- trava: nunca monta tudo duas vezes
@@ -2721,6 +2862,15 @@ local function init()
       while not UNLOADED do
         pcall(Wave.poll)
         task.wait(2)
+      end
+    end)
+    -- procura de onde ler o dinheiro (log: "dinheiro: fonte = ...")
+    task.spawn(function()
+      task.wait(4)
+      for _ = 1, 24 do
+        if UNLOADED or Cash.getter then break end
+        pcall(Cash.read)
+        task.wait(5)
       end
     end)
   end
@@ -2758,36 +2908,5 @@ local function init()
     end
   end)
   Toast.show(Lang.t("loaded"), 4.5, true)
-end
--- auto skip: a gravação começa sempre com ele desligado
-do
-  local startOld = Recorder.start
-  function Recorder.start()
-    local jaGravava = Recorder.active
-    startOld()
-    if Recorder.active and not jaGravava then
-      AutoSkip.set(false)
-      Recorder.skipFirst = true -- já sabemos que começou desligado
-    end
-  end
-end
-
--- lobby: espera o nível do passe antes de iniciar a partida (máximo 20s)
-function Replayer.cycle(macro)
-  if IN_LOBBY then
-    Toast.show(Lang.t("lobbyStart"), 3)
-    local t0 = os.clock()
-    while not Levels.readPass() and os.clock() - t0 < 20 and not abort() do task.wait(0.5) end
-    if abort() then return end
-    pcall(Levels.update)
-    Loadout.apply(macro)
-    task.wait(0.8)
-    Lobby.start(macro)
-  elseif IN_MATCH then
-    Replayer.matchRun(macro)
-  else
-    Toast.show(Lang.t("badPlace"), 5)
-    Replayer.stop()
-  end
 end
 init() -- única chamada
