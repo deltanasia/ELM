@@ -3450,3 +3450,95 @@ do
     end)
   end
 end
+-- [FIX10] passe pelo caminho exato + toast "loaded" fora de vez
+do
+  local function pg() return LocalPlayer:FindFirstChildOfClass("PlayerGui") end
+
+  -- nível do passe: GUI.BattlePass.BattlePassDetails.LevelInfo.Current.TextLabel
+  local function passeNivel()
+    local o = pg()
+    for _, nome in ipairs({ "GUI", "BattlePass", "BattlePassDetails", "LevelInfo", "Current", "TextLabel" }) do
+      o = o and o:FindFirstChild(nome)
+    end
+    if not (o and o:IsA("TextLabel")) then return nil end
+    local n = tonumber(o.Text:match("^%s*(%d+)%s*$"))
+    if not n or n < 1 or n > 500 then return nil end
+    -- 1 pode ser o texto padrão: só confia se a tela estiver aberta
+    if n == 1 and not isVisible(o) then return nil end
+    return n
+  end
+
+  local ultimoBp
+  local function gravarPasse()
+    local n = passeNivel()
+    if not n then return end
+    if Cfg.get("bp_level", "") ~= tostring(n) then Cfg.set("bp_level", tostring(n)) end
+    if n ~= ultimoBp then
+      ultimoBp = n
+      log("nível do passe: " .. n)
+    end
+  end
+
+  local fromGuiAnt = Levels.fromGui
+  function Levels.fromGui(bp)
+    if bp then return IN_LOBBY and passeNivel() or nil end
+    return fromGuiAnt(bp)
+  end
+
+  if IN_LOBBY then
+    local tok = {}
+    G.LGM_LV = tok -- encerra os loops do FIX8/FIX9 (inclusive o que imprimia "passe?:")
+    task.spawn(function()
+      while G.LGM_LV == tok do
+        pcall(function()
+          local n = tonumber((function()
+            local o = pg()
+            for _, nome in ipairs({ "GUI", "PlayHUD", "XPBar", "LevelBox", "LevelStack", "LevelValue" }) do
+              o = o and o:FindFirstChild(nome)
+            end
+            return o and o.Text:gsub("%D", "")
+          end)())
+          if n and n >= 1 and Cfg.get("acc_level", "") ~= tostring(n) then
+            Cfg.set("acc_level", tostring(n))
+            log("nível de conta: " .. n)
+          end
+        end)
+        pcall(gravarPasse)
+        task.wait(3)
+      end
+    end)
+  end
+
+  -- toast "LGM ... loaded": esconde por 60s e mostra onde ele está
+  local avisou = false
+  local function limpar()
+    local raizes = { game:GetService("CoreGui"), pg() }
+    if gethui then table.insert(raizes, gethui()) end
+    for _, raiz in ipairs(raizes) do
+      pcall(function()
+        for _, d in ipairs(raiz:GetDescendants()) do
+          if (d:IsA("TextLabel") or d:IsA("TextButton")) then
+            local t = d.Text:lower()
+            if t:find("lgm", 1, true) and (t:find("loaded", 1, true) or t:find("carregad", 1, true)) then
+              if not avisou then
+                avisou = true
+                log("toast encontrado:", d:GetFullName())
+              end
+              local caixa = d.Parent
+              if caixa and caixa:IsA("Frame") and #caixa:GetChildren() <= 6 then
+                caixa.Visible = false
+              end
+              d.Visible = false
+            end
+          end
+        end
+      end)
+    end
+  end
+  task.spawn(function()
+    for _ = 1, 120 do
+      limpar()
+      task.wait(0.5)
+    end
+  end)
+end
