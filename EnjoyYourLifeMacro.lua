@@ -9,6 +9,7 @@
   Moeda atual do embed: CONFIG.Currency (caminhos da GUI do lobby, já preenchidos)
   Nível máximo na última wave: CONFIG.MaxOut
   Torres coladas: CONFIG.Offsets.MinSpacing (aviso na gravação E antes do replay)
+  Snapper (gravação): CONFIG.Snapper (corrige/bloqueia torre colada antes de ir ao servidor)
   Torre recusada na gravação: CONFIG.RecordPlaceWait
   Upgrade travado no replay: CONFIG.UpgradeStuckSkip (0 = nunca pula)
   Regra dos caminhos do jogo (nível 3 num caminho limita o outro a 2): CONFIG.PathRule
@@ -222,8 +223,17 @@ local CONFIG = {
     File = "TDXMacros/offsets.txt",
     -- torre colocada a menos que isso de outra = aviso (na GRAVAÇÃO e antes do REPLAY).
     -- 3.06 = distância mínima do jogo (~3.0) + folga dos offsets. É uma estimativa
-    -- (o jogo já aceitou 3.015 numa gravação). 0 = desliga o aviso.
+    -- (o jogo já aceitou 3.015 numa gravação). 0 = desliga o aviso (e o Snapper).
     MinSpacing = 3.06,
+  },
+  -- SNAPPER (só na GRAVAÇÃO): quando você coloca uma torre perto demais de outra, o script corrige
+  -- a posição ANTES de o pedido chegar ao servidor (a torre nasce no ponto válido mais próximo
+  -- do clique e o macro grava esse ponto). Se não houver ponto válido a até MaxShift studs,
+  -- o pedido é BLOQUEADO (não gasta dinheiro, não entra no macro) e aparece um aviso.
+  Snapper = {
+    Enabled = true,
+    MaxShift = 1.5,            -- deslocamento máximo (studs) em relação ao ponto clicado
+    Extra = 0.01,              -- folga somada a Offsets.MinSpacing (distância alvo = MinSpacing + Extra)
   },
   AutoClaim = {
     Rewards = true,
@@ -356,6 +366,7 @@ local STRINGS = {
     placeSkip = "Servidor recusou (pulado, tentando depois): ",
     unknownTower = "Torres desconhecidas ignoradas: grave desde o início",
     tooClose = "Torre %d está a %.3f da torre %d — pode falhar no replay, regrave com mais espaço",
+    snapBlocked = "Torre muito perto da torre %d — mova o mouse (pedido bloqueado)",
     spacingPairs = "%d par(es) de torres muito próximos neste macro — podem ser recusados (veja o console)",
     placeRefused = "Torre %d RECUSADA pelo servidor — não entra no macro",
     upUnconfirmed = "Upgrade ainda sem confirmação: torre %d caminho %d — pode ter sido recusado",
@@ -423,6 +434,7 @@ local STRINGS = {
     placeSkip = "Server refused (skipped, retrying later): ",
     unknownTower = "Unknown towers ignored: record from the start",
     tooClose = "Tower %d is %.3f from tower %d — may fail on replay, record again with more space",
+    snapBlocked = "Tower too close to tower %d — move the mouse (request blocked)",
     spacingPairs = "%d pair(s) of towers too close in this macro — may be refused (see console)",
     placeRefused = "Tower %d REFUSED by the server — not added to the macro",
     upUnconfirmed = "Upgrade still unconfirmed: tower %d path %d — it may have been refused",
@@ -771,9 +783,11 @@ end
 --  FAST MODE (só reduz gráficos; tudo é restaurado ao desligar)
 --  Os ANÉIS das torres ficam sempre visíveis: os Beams do "Ring" da prévia de colocação
 --  e tudo dentro de "RangeCircleParts" (círculo de alcance) NÃO são tocados.
+--  Os valores originais ficam numa tabela FORTE (nunca perde o registro). A cada 20s os objetos
+--  que já foram destruídos saem da tabela, para a memória não crescer.
 -- ============================================================
 Fast.enabled, Fast.restoring, Fast.token = false, false, 0
-Fast.originals = setmetatable({}, { __mode = "k" })
+Fast.originals = {}
 Fast.queue = {}
 local function noSeq() return NumberSequence.new(1) end
 local function isRing(inst)
@@ -817,6 +831,23 @@ local function applyFast(inst)
       setProp(inst, "CastShadow", false)
     end
   end)
+end
+-- tira da tabela os objetos que já saíram do jogo (Parent = nil); nada a restaurar neles
+local function sweepOriginals(token)
+  local keys = {}
+  for inst in pairs(Fast.originals) do keys[#keys + 1] = inst end
+  local removed = 0
+  for i = 1, #keys do
+    if not (Fast.enabled and Fast.token == token) then return end
+    local inst = keys[i]
+    local okP, par = pcall(function() return inst.Parent end)
+    if okP and par == nil then
+      Fast.originals[inst] = nil
+      removed += 1
+    end
+    if i % 2000 == 0 then task.wait() end
+  end
+  if removed > 0 then log("Modo Leve: " .. removed .. " objeto(s) destruídos saíram do registro") end
 end
 function Fast.enable(silent)
   local guard = 0
@@ -873,6 +904,13 @@ function Fast.enable(silent)
       end
     end
   end)
+  task.spawn(function()
+    while Fast.enabled and Fast.token == token and not UNLOADED do
+      task.wait(20)
+      if not (Fast.enabled and Fast.token == token) then return end
+      sweepOriginals(token)
+    end
+  end)
   Cfg.set("fastmode", "on")
   if not silent then Toast.show(Lang.t("fastOn"), 2); Gui.refresh(true) end
 end
@@ -884,24 +922,34 @@ function Fast.disable(silent, keepCfg, noYield)
   Fast.queue = {}
   if Fast.connection then pcall(function() Fast.connection:Disconnect() end); Fast.connection = nil end
   local orig = Fast.originals
-  Fast.originals = setmetatable({}, { __mode = "k" })
+  Fast.originals = {}
   pcall(function()
     if Fast.origQuality then settings().Rendering.QualityLevel = Fast.origQuality end
   end)
   Fast.origQuality = nil
   if not keepCfg then Cfg.set("fastmode", "off") end
   if not silent then Toast.show(Lang.t("fastOff"), 2); Gui.refresh(true) end
-  local n, fail = 0, 0
+  local function restore(inst, prop, rec)
+    return (pcall(function()
+      if rec[3] and inst[prop] ~= rec[2] then return end -- o jogo já mexeu nisso: não sobrescreve
+      inst[prop] = rec[1]
+    end))
+  end
+  local n, failed = 0, {}
   for inst, props in pairs(orig) do
     for prop, rec in pairs(props) do
-      local ok = pcall(function()
-        if rec[3] and inst[prop] ~= rec[2] then return end
-        inst[prop] = rec[1]
-      end)
-      if not ok then fail += 1 end
+      if not restore(inst, prop, rec) then failed[#failed + 1] = { inst, prop, rec } end
     end
     n += 1
     if not noYield and n % 300 == 0 then task.wait() end
+  end
+  -- segunda tentativa só nos que falharam
+  local fail = 0
+  if #failed > 0 then
+    if not noYield then task.wait(0.3) end
+    for _, f in ipairs(failed) do
+      if not restore(f[1], f[2], f[3]) then fail += 1 end
+    end
   end
   Fast.restoring = false
   log(string.format("Modo Leve desligado: %d objeto(s) restaurados, %d falha(s)", n, fail))
@@ -2086,7 +2134,7 @@ function Recorder.add(typ, data)
   return ev
 end
 -- ============================================================
---  RECORDER · handlers
+--  RECORDER · handlers & Snapper
 -- ============================================================
 -- torre mais próxima (plano X/Z) entre as que estão no registro
 function Recorder.nearest(pos)
@@ -2099,6 +2147,85 @@ function Recorder.nearest(pos)
     end
   end
   return bestD, bestN
+end
+-- Snapper: ajusta a posição clicada para respeitar o espaçamento mínimo.
+-- Se o empurrão passar de MaxShift ou não resolver, bloqueia a colocação.
+function Recorder.snap(pos)
+  local SNP = CONFIG.Snapper or {}
+  local minSp = tonumber(CONFIG.Offsets.MinSpacing) or 3.06
+  local extra = tonumber(SNP.Extra) or 0.01
+  local targetD = minSp + extra
+  local maxShift = tonumber(SNP.MaxShift) or 1.5
+
+  local origX, origZ = pos.X, pos.Z
+  local curX, curZ = origX, origZ
+
+  local nearestD, nearestN
+  for _, o in ipairs(Reg.order) do
+    if not o.sold and o.pos then
+      local dx, dz = curX - o.pos.X, curZ - o.pos.Z
+      local d = math.sqrt(dx * dx + dz * dz)
+      if not nearestD or d < nearestD then
+        nearestD, nearestN = d, o.n
+      end
+    end
+  end
+
+  if not nearestN or not nearestD or nearestD >= targetD then
+    return false, pos
+  end
+
+  -- relaxamento iterativo em relação às vizinhas
+  for pass = 1, 8 do
+    local worstD, worstO
+    for _, o in ipairs(Reg.order) do
+      if not o.sold and o.pos then
+        local dx, dz = curX - o.pos.X, curZ - o.pos.Z
+        local d = math.sqrt(dx * dx + dz * dz)
+        if d < targetD and (not worstD or d < worstD) then
+          worstD, worstO = d, o
+        end
+      end
+    end
+    if not worstO then break end
+    local dx, dz = curX - worstO.pos.X, curZ - worstO.pos.Z
+    local d = math.sqrt(dx * dx + dz * dz)
+    local dirX, dirZ
+    if d > 1e-4 then
+      dirX, dirZ = dx / d, dz / d
+    else
+      dirX, dirZ = 1, 0
+    end
+    curX = worstO.pos.X + dirX * targetD
+    curZ = worstO.pos.Z + dirZ * targetD
+  end
+
+  local shiftX, shiftZ = curX - origX, curZ - origZ
+  local totalShift = math.sqrt(shiftX * shiftX + shiftZ * shiftZ)
+
+  local stillTooClose = false
+  for _, o in ipairs(Reg.order) do
+    if not o.sold and o.pos then
+      local dx, dz = curX - o.pos.X, curZ - o.pos.Z
+      local d = math.sqrt(dx * dx + dz * dz)
+      if d < minSp - 1e-3 then
+        stillTooClose = true
+        break
+      end
+    end
+  end
+
+  if totalShift > maxShift or stillTooClose then
+    log(string.format("Snapper: torre muito perto da torre %s (distância %.3f < %.3f, deslocamento %.3f > máx %.3f) — colocação BLOQUEADA",
+      tostring(nearestN), nearestD, targetD, totalShift, maxShift))
+    Toast.show(string.format(Lang.t("snapBlocked"), tonumber(nearestN) or 0), 4)
+    return true, nil
+  end
+
+  local newPos = Vector3.new(curX, pos.Y, curZ)
+  log(string.format("Snapper: posição ajustada em %.3f studs (afastada da torre %s de %.3f para %.3f)",
+    totalShift, tostring(nearestN), nearestD, targetD))
+  return false, newPos
 end
 Recorder.handlers.PlaceTower = function(_, name, pos, rot)
   if type(name) ~= "string" or typeof(pos) ~= "Vector3" then return end
@@ -2114,7 +2241,7 @@ Recorder.handlers.PlaceTower = function(_, name, pos, rot)
   Reg.nextNum = n + 1
   local ev = Recorder.add("PLACE", string.format("%d,%s,%.4f,%.4f,%.4f,%s,%s", n, name, pos.X, pos.Y, pos.Z, tostring(rot or 0), fmtMult()))
   ev.n, ev.tname = n, name
-  -- aviso de espaçamento: torre colada na vizinha pode ser recusada no replay
+  -- aviso de espaçamento: fallback para quando o Snapper estiver desligado
   local minSp = tonumber(CONFIG.Offsets.MinSpacing) or 0
   if minSp > 0 then
     local bestD, bestN = Recorder.nearest(pos)
@@ -2276,6 +2403,28 @@ function Recorder.spy(remote, ...)
   local h = Recorder.handlers[name]
   if h then h(...) end
 end
+-- Interceptador pré-envio do __namecall para o Snapper
+function Recorder.preNamecall(remote, method, ...)
+  if not Recorder.active then return false end
+  local name = remote and remote.Name
+  if name == "PlaceTower" and method == "InvokeServer" then
+    local SNP = CONFIG.Snapper
+    local minSp = tonumber(CONFIG.Offsets.MinSpacing) or 0
+    if SNP and SNP.Enabled and minSp > 0 then
+      local stamp, tname, pos, rot = ...
+      if type(tname) == "string" and typeof(pos) == "Vector3" then
+        local blocked, newPos = Recorder.snap(pos)
+        if blocked then
+          return true
+        end
+        if newPos and (newPos - pos).Magnitude > 1e-4 then
+          return false, { stamp, tname, newPos, rot or 0, n = 4 }
+        end
+      end
+    end
+  end
+  return false
+end
 -- Recebe os níveis REAIS que o servidor aplicou (id, caminho, quantos níveis novos) e credita
 -- aos pedidos DAQUELA torre e DAQUELE caminho (nunca em fila única entre caminhos).
 -- (tw.seq já é preenchido por Reg.setLevels; aqui só se marca qual pedido foi atendido.)
@@ -2322,13 +2471,23 @@ function Recorder.installSpy()
   if not (hookmetamethod and getnamecallmethod and checkcaller and newcclosure) then return false end
   local S = G.TDX_SPY
   if not S then S = {}; G.TDX_SPY = S end
-  if S.job ~= game.JobId or not S.installed then
+  if S.job ~= game.JobId or not S.installed or S.ver ~= 2 then
     local ok = pcall(function()
       local old
       old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-        if S.active then
+        if S.active and not checkcaller() then
           local m = getnamecallmethod()
-          if (m == "FireServer" or m == "InvokeServer") and not checkcaller() then
+          if m == "FireServer" or m == "InvokeServer" then
+            local pre = S.pre
+            if pre then
+              local block, newArgs = pre(self, m, ...)
+              if block then return false end
+              if newArgs then
+                local fn = S.fn
+                if fn then pcall(fn, self, table.unpack(newArgs, 1, newArgs.n or #newArgs)) end
+                return old(self, table.unpack(newArgs, 1, newArgs.n or #newArgs))
+              end
+            end
             local fn = S.fn
             if fn then pcall(fn, self, ...) end
           end
@@ -2337,9 +2496,9 @@ function Recorder.installSpy()
       end))
     end)
     if not ok then return false end
-    S.installed, S.job = true, game.JobId
+    S.installed, S.job, S.ver = true, game.JobId, 2
   end
-  S.fn, S.active = Recorder.spy, true
+  S.fn, S.pre, S.active = Recorder.spy, Recorder.preNamecall, true
   return true
 end
 function Recorder.start()
@@ -3814,7 +3973,7 @@ function Gui.build()
   local macroScroll = mk("ScrollingFrame", {
     Position = UDim2.new(0, 4, 0, 4), Size = UDim2.new(1, -8, 1, -8), BackgroundTransparency = 1,
     BorderSizePixel = 0, ScrollBarThickness = 2, ScrollBarImageColor3 = THEME.accent,
-    CanvasSize = UDim2.new(), AutoMatomaticCanvasSize = nil,
+    CanvasSize = UDim2.new(),
     ScrollingDirection = Enum.ScrollingDirection.Y,
   }, macroDrop)
   macroScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
@@ -4154,7 +4313,11 @@ unload = function(clearResume)
   UNLOADED = true
   Speed.alive = false
   Recorder.active = false
-  if G.TDX_SPY then G.TDX_SPY.fn = nil; G.TDX_SPY.active = false end
+  if G.TDX_SPY then
+    G.TDX_SPY.fn = nil
+    G.TDX_SPY.pre = nil
+    G.TDX_SPY.active = false
+  end
   pcall(function() Replayer.stopFlag, Replayer.active = true, false end)
   if clearResume then pcall(Cfg.set, "replay_on", "off") end
   pcall(function() Fast.disable(true, true, true) end)
