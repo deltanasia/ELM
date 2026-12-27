@@ -8,9 +8,11 @@
   Webhook: procure "EDITE O EMBED AQUI" (CONFIG.Embed e textos wh*)
   Moeda atual do embed: CONFIG.Currency (caminhos da GUI do lobby, já preenchidos)
   Nível máximo na última wave: CONFIG.MaxOut
-  Aviso de torres coladas na gravação: CONFIG.Offsets.MinSpacing
+  Torres coladas: CONFIG.Offsets.MinSpacing (aviso na gravação E antes do replay)
   Torre recusada na gravação: CONFIG.RecordPlaceWait
   Upgrade travado no replay: CONFIG.UpgradeStuckSkip (0 = nunca pula)
+  Regra dos caminhos do jogo (nível 3 num caminho limita o outro a 2): CONFIG.PathRule
+  Botão LOG (cabeçalho da janela): copia o console do EYL para a área de transferência
 =====================================================================
 ]]
 local G = getgenv()
@@ -35,8 +37,25 @@ local CONNECTIONS, GUIS = {}, {}
 local unload
 local function track(c) CONNECTIONS[#CONNECTIONS + 1] = c; return c end
 local DEBUG = true
-local function log(...) if DEBUG then print("[EYL]", ...) end end
-local function wlog(...) if DEBUG then warn("[EYL]", ...) end end
+-- buffer das últimas linhas do console do EYL (botão LOG copia isto)
+local LOGBUF, LOGMAX = {}, 600
+local function logPush(prefix, ...)
+  local n = select("#", ...)
+  local parts = {}
+  for i = 1, n do parts[i] = tostring((select(i, ...))) end
+  local line = os.date("%H:%M:%S") .. " " .. prefix .. table.concat(parts, " ")
+  if #line > 500 then line = line:sub(1, 500) end
+  LOGBUF[#LOGBUF + 1] = line
+  if #LOGBUF > LOGMAX then table.remove(LOGBUF, 1) end
+end
+local function log(...)
+  logPush("[EYL] ", ...)
+  if DEBUG then print("[EYL]", ...) end
+end
+local function wlog(...)
+  logPush("[EYL][aviso] ", ...)
+  if DEBUG then warn("[EYL]", ...) end
+end
 local function rand(a, b) return a + math.random() * (b - a) end
 local function viewport()
   local cam = Workspace.CurrentCamera
@@ -151,6 +170,7 @@ local CONFIG = {
   Version = "1.0.0",
   SaveFolder = "TDXMacros",
   ConfigFile = "TDXMacros/config.txt",
+  LogFile = "TDXMacros/log.txt",
   ReplaceDelay = 3.5,
   ReplaceRetry = 0.5,
   ReviveWait = 25,
@@ -158,10 +178,14 @@ local CONFIG = {
   ReviveTowers = {},
   RebuildTowers = {},
   PlaceConfirmWait = 4,
-  UpgradeConfirmWait = 1.6,    -- confirmação do upgrade chega por evento; sem ela em 1.6s tenta de novo
+  UpgradeConfirmWait = 1.6,    -- 1ª espera pela confirmação do upgrade (evento do servidor com os níveis)
+  UpgradeConfirmMax = 6,       -- a espera cresce a cada tentativa sem resposta (1.6s, 2.4s, 3.6s...) até este teto
   InvokeTimeout = 10,
   PlaceMaxWait = math.huge,    -- infinito: espera o dinheiro até a partida acabar
   UpgradeMaxWait = math.huge,  -- infinito
+  -- REGRA DO JOGO (informada pelo operador): com nível 3 (LockAt) num caminho, o caminho
+  -- oposto só pode ir até o nível 2 (OtherMax). Passo do macro que viola isso é pulado com aviso.
+  PathRule = { LockAt = 3, OtherMax = 2 },
   -- REPLAY: upgrade que não confirma. 0 = NUNCA pula (espera para sempre).
   -- Ex.: 90 = pula o nível depois de 90s sem confirmação COM dinheiro acima de PlaceRichCash
   -- (use só depois de confirmar que o upgrade foi recusado pelo jogo, ex.: caminho travado).
@@ -190,15 +214,15 @@ local CONFIG = {
   },
   Offsets = {
     Enabled = true,
-    Max = 0.02,
+    Max = 0.02,                -- tempo: ±0.02s. Posição: deslocamento TOTAL (X e Z juntos) de no máximo 0.02
     MinDiff = 0.01,
     Keep = 3,
     Time = true,
     Position = true,
     File = "TDXMacros/offsets.txt",
-    -- na GRAVAÇÃO: torre colocada a menos que isso de outra = aviso (toast + console).
-    -- 3.06 = distância mínima do jogo (~3.0) + folga dos offsets (2 x 1.41 x 0.02). É uma estimativa.
-    -- 0 = desliga o aviso.
+    -- torre colocada a menos que isso de outra = aviso (na GRAVAÇÃO e antes do REPLAY).
+    -- 3.06 = distância mínima do jogo (~3.0) + folga dos offsets. É uma estimativa
+    -- (o jogo já aceitou 3.015 numa gravação). 0 = desliga o aviso.
     MinSpacing = 3.06,
   },
   AutoClaim = {
@@ -216,7 +240,7 @@ local CONFIG = {
     Gold = "GUI.XPLevel.QueueFrame.CurrencyDisplay.GoldDisplay.ValueText",
     Crystals = "GUI.XPLevel.QueueFrame.CurrencyDisplay.CrystalsDisplay.ValueText",
   },
-  IgnoredFiles = { "config.txt", "webhook.txt", "proxy.txt", "lang.txt", "offsets.txt" },
+  IgnoredFiles = { "config.txt", "webhook.txt", "proxy.txt", "lang.txt", "offsets.txt", "log.txt" },
   SpeedOptions = { "0.5x", "OFF", "1.5x" },
   GuiW = 400,
   GuiH = 288,
@@ -332,9 +356,14 @@ local STRINGS = {
     placeSkip = "Servidor recusou (pulado, tentando depois): ",
     unknownTower = "Torres desconhecidas ignoradas: grave desde o início",
     tooClose = "Torre %d está a %.3f da torre %d — pode falhar no replay, regrave com mais espaço",
+    spacingPairs = "%d par(es) de torres muito próximos neste macro — podem ser recusados (veja o console)",
     placeRefused = "Torre %d RECUSADA pelo servidor — não entra no macro",
-    upUnconfirmed = "Upgrade sem confirmação: torre %d caminho %d — o servidor pode ter recusado",
+    upUnconfirmed = "Upgrade ainda sem confirmação: torre %d caminho %d — pode ter sido recusado",
     upSkip = "Upgrade pulado (sem confirmação): torre %d caminho %d",
+    ruleSkip = "Upgrade impossível (regra do jogo): torre %d caminho %d — pulado",
+    logCopied = "Log copiado (%d linhas)",
+    logSaved = "Sem área de transferência: log salvo em TDXMacros/log.txt",
+    logFail = "Não consegui copiar nem salvar o log",
     overrideFail = "MapOverride recusado — usando re-roll",
     replayError = "Replay parou por erros repetidos (veja o console)",
     maxPlay = "Limite de %sh atingido — replay parado",
@@ -394,9 +423,14 @@ local STRINGS = {
     placeSkip = "Server refused (skipped, retrying later): ",
     unknownTower = "Unknown towers ignored: record from the start",
     tooClose = "Tower %d is %.3f from tower %d — may fail on replay, record again with more space",
+    spacingPairs = "%d pair(s) of towers too close in this macro — may be refused (see console)",
     placeRefused = "Tower %d REFUSED by the server — not added to the macro",
-    upUnconfirmed = "Upgrade not confirmed: tower %d path %d — the server may have refused it",
+    upUnconfirmed = "Upgrade still unconfirmed: tower %d path %d — it may have been refused",
     upSkip = "Upgrade skipped (not confirmed): tower %d path %d",
+    ruleSkip = "Upgrade impossible (game rule): tower %d path %d — skipped",
+    logCopied = "Log copied (%d lines)",
+    logSaved = "No clipboard: log saved to TDXMacros/log.txt",
+    logFail = "Could not copy or save the log",
     overrideFail = "MapOverride refused — using re-roll",
     replayError = "Replay stopped after repeated errors (see console)",
     maxPlay = "%sh limit reached — replay stopped",
@@ -650,8 +684,12 @@ function Detector.resultFromText(t)
 end
 -- ============================================================
 --  TOAST
+--  Toast.show SÓ coloca na fila (e escreve no console). Quem desenha é uma thread do EYL
+--  (Toast.start). Motivo: o espião de remotes roda dentro de uma thread do jogo, que NÃO pode
+--  criar/alterar GUI ("lacking capability Plugin") — isso abortava o registro de torres.
 -- ============================================================
 Toast.token = 0
+Toast.queue = {}
 function Toast.build()
   local sg = Instance.new("ScreenGui")
   sg.Name = randName()
@@ -674,8 +712,7 @@ function Toast.build()
   local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = lbl
   Toast.gui, Toast.label = sg, lbl
 end
-function Toast.show(msg, duration, fade)
-  log(msg)
+function Toast.draw(msg, duration, fade)
   if not Toast.gui or not Toast.gui.Parent then Toast.build() end
   if not Toast.label then return end
   Toast.token += 1
@@ -707,6 +744,28 @@ function Toast.show(msg, duration, fade)
       lbl.Visible = false
     end)
   end
+end
+function Toast.show(msg, duration, fade)
+  log(msg)
+  local q = Toast.queue
+  q[#q + 1] = { msg = msg, duration = duration, fade = fade }
+  if #q > 8 then table.remove(q, 1) end
+end
+function Toast.start()
+  if Toast.running then return end
+  Toast.running = true
+  task.spawn(function()
+    while not UNLOADED do
+      local q = Toast.queue
+      if #q > 0 then
+        local it = q[#q] -- só o mais novo aparece (todos já foram para o console)
+        Toast.queue = {}
+        local ok, err = pcall(Toast.draw, it.msg, it.duration, it.fade)
+        if not ok then wlog("toast: " .. tostring(err)) end
+      end
+      task.wait(0.1)
+    end
+  end)
 end
 -- ============================================================
 --  FAST MODE (só reduz gráficos; tudo é restaurado ao desligar)
@@ -850,7 +909,7 @@ end
 -- ============================================================
 --  NET (remotes) · REG (torres) · ACT (mutex) · WAVE · MATCH
 -- ============================================================
-Net.cache, Net.pendQ, Net.upAt = {}, {}, {}
+Net.cache, Net.pendQ = {}, {}
 function Net.root()
   if Net._root and Net._root.Parent then return Net._root end
   Net._root = ReplStorage:WaitForChild(IN_LOBBY and "Network" or "Remotes", 20)
@@ -928,6 +987,22 @@ end
 function Reg.add(tw)
   Reg.byNum[tw.n] = tw
   Reg.order[#Reg.order + 1] = tw
+end
+-- níveis REAIS da torre: vêm do servidor em TowerUpgradeQueueUpdated (LevelReplicationData).
+-- Devolve quantos níveis subiram em cada caminho. Cada nível novo entra em tw.seq (a receita que o
+-- Auto Replace refaz), exceto durante uma reconstrução (aí a torre nova só volta a subir de nível).
+function Reg.setLevels(tw, l1, l2)
+  tw.seq = tw.seq or {}
+  local old = tw.lv or { 0, 0 }
+  local new = { l1, l2 }
+  local d = { new[1] - old[1], new[2] - old[2] }
+  for p = 1, 2 do
+    if d[p] > 0 and not tw.replacing then
+      for _ = 1, d[p] do tw.seq[#tw.seq + 1] = p end
+    end
+  end
+  tw.lv = new
+  return math.max(d[1], 0), math.max(d[2], 0)
 end
 function Reg.loadLearned()
   Reg.learned = {}
@@ -1159,29 +1234,51 @@ function Cash.pause(maxT)
   if Cash.seq ~= mark then return end
   Cash.waitRise(math.max(0.05, maxT - CONFIG.CashRetryMin))
 end
+-- TowerSpawnTimersChanged: lista de entradas {id, {...}}. O 1º ID NOVO que aparece é da torre
+-- que acabou de ser pedida (fila de pedidos pendentes). Percorre TODAS as entradas do evento.
 local function onSpawnTimers(a)
-  local e = type(a) == "table" and a[1]
-  local id = type(e) == "table" and (e[1] or e.Hash) or e
-  if type(id) ~= "number" or Reg.known[id] then return end
-  Reg.known[id] = true
-  local p = Net.popPending()
-  if p then
-    local tw = Reg.byNum[p.n]
-    if tw then
-      if tw.id then Reg.byId[tw.id] = nil end
-      tw.id, tw.idAt = id, os.clock()
-      Reg.byId[id] = p.n
-      log("torre " .. p.n .. " (" .. tostring(tw.name) .. ") id=" .. id)
+  if type(a) ~= "table" then return end
+  for _, e in ipairs(a) do
+    local id = type(e) == "table" and (e[1] or e.Hash) or e
+    if type(id) == "number" and not Reg.known[id] then
+      Reg.known[id] = true
+      local p = Net.popPending()
+      if p then
+        local tw = Reg.byNum[p.n]
+        if tw then
+          if tw.id then Reg.byId[tw.id] = nil end
+          tw.id, tw.idAt = id, os.clock()
+          tw.lv = { 0, 0 } -- torre nova (ou recolocada): níveis começam do zero
+          Reg.byId[id] = p.n
+          log("torre " .. p.n .. " (" .. tostring(tw.name) .. ") id=" .. id)
+        end
+      end
     end
   end
 end
+-- TowerUpgradeQueueUpdated: lista de entradas {Hash, LevelReplicationData={nível caminho 1, nível caminho 2}, TotalCost}.
+-- Uma entrada por torre/atualização; um pedido com vários níveis (ex.: Ctrl+E) chega como UMA entrada com o
+-- nível final. Os níveis vêm do servidor, então a contagem nunca se perde.
 local function onUpgradeQueue(a)
-  local e = type(a) == "table" and a[1]
-  local id = type(e) == "table" and e.Hash
-  if type(id) == "number" then
-    Net.upAt[id] = os.clock()
-    Net.upBind:Fire(id)
-    Recorder.confirmUp(id)
+  if type(a) ~= "table" then return end
+  for _, e in ipairs(a) do
+    local id = type(e) == "table" and e.Hash
+    if type(id) == "number" then
+      local lv = e.LevelReplicationData
+      local l1 = type(lv) == "table" and tonumber(lv[1]) or nil
+      local l2 = type(lv) == "table" and tonumber(lv[2]) or nil
+      local n = Reg.byId[id]
+      local tw = n and Reg.byNum[n]
+      local d1, d2 = 0, 0
+      if tw and l1 and l2 then d1, d2 = Reg.setLevels(tw, l1, l2) end
+      if tw and (d1 > 0 or d2 > 0) then
+        log(string.format("nível confirmado pelo servidor: torre %d (%s) | caminho 1 = %d, caminho 2 = %d",
+          n, tostring(tw.name), l1, l2))
+      end
+      Net.upBind:Fire(id)
+      if d1 > 0 then Recorder.confirmUp(id, 1, d1) end
+      if d2 > 0 then Recorder.confirmUp(id, 2, d2) end
+    end
   end
 end
 local function onAlive(d)
@@ -1209,9 +1306,14 @@ function Net.setupMatch()
     Match.state = st
     log("estado do jogo:", tostring(st))
     if st == "Running" then
-      -- a contagem da wave 0 começa aqui; nem sempre o servidor manda o sinal da wave 0
+      -- a contagem da wave 0 começa aqui (o sinal "wave 0" pode chegar ANTES, ainda na votação:
+      -- nesse caso o relógio da wave 0 é corrigido para o momento em que virou Running)
       Match.runningAt = os.clock()
-      if Wave.current < 0 then Wave.set(0, Match.runningAt) end
+      if Wave.current < 0 then
+        Wave.set(0, Match.runningAt)
+      elseif Wave.current == 0 then
+        Wave.startClock = Match.runningAt
+      end
     end
     if st == "EndScreen" then
       Match.ended = true
@@ -1950,12 +2052,25 @@ function Codec.decList(s)
   for i, tk in ipairs(toks) do out[i] = Codec.dec(tk) end
   return out
 end
+-- >>> FIM DA PARTE 1/2 — a PARTE 2/2 (Recorder, Replayer, Auto Replace, GUI, init) continua daqui, no mesmo arquivo <<<
+-- >>> INÍCIO DA PARTE 2/2 (cole logo depois da PARTE 1/2, no mesmo arquivo)
 -- ============================================================
 --  RECORDER (espiona remotes via __namecall; o espião fica SEMPRE ativo
 --  para lembrar o estado do AutoSkip, mas só grava com F7)
 -- ============================================================
 Recorder.active, Recorder.events, Recorder.handlers = false, {}, {}
 local function fmtMult() return string.format("%.2f", Speed.mult or 1) end
+-- níveis por caminho (tw.seq = lista de caminhos, um item por nível confirmado)
+local function seqCountIn(list, p)
+  local c = 0
+  for _, x in ipairs(list or {}) do if x == p then c += 1 end end
+  return c
+end
+-- níveis REAIS (vindos do servidor em tw.lv)
+local function lvText(tw)
+  local lv = tw.lv or { 0, 0 }
+  return string.format("caminho 1 = %d, caminho 2 = %d", lv[1] or 0, lv[2] or 0)
+end
 function Recorder.add(typ, data)
   local w = math.max(Wave.current, 0)
   -- antes de qualquer sinal de wave, a referência é o momento em que a partida virou Running
@@ -2008,25 +2123,42 @@ Recorder.handlers.PlaceTower = function(_, name, pos, rot)
       Toast.show(string.format(Lang.t("tooClose"), n, bestD, tonumber(bestN) or 0), 5)
     end
   end
-  local tw = { n = n, name = name, pos = pos, rot = rot or 0, seq = {}, alive = true, deaths = 0 }
+  local tw = { n = n, name = name, pos = pos, rot = rot or 0, seq = {}, lv = { 0, 0 }, alive = true, deaths = 0 }
   Reg.add(tw)
   local entry = Net.pushPending(n)
   -- o ID da torre chega por TowerSpawnTimersChanged; sem ele depois de RecordPlaceWait = recusada
   local gen = Reg.gen
   task.delay(tonumber(CONFIG.RecordPlaceWait) or 6, function()
     if UNLOADED or not Recorder.active or Reg.gen ~= gen or tw.id or tw.refused then return end
-    tw.refused, ev.refused = true, true
+    tw.refused = true
     Net.dropPending(entry)
     for i, o in ipairs(Reg.order) do
       if o == tw then table.remove(Reg.order, i); break end
     end
     if Reg.byNum[n] == tw then Reg.byNum[n] = nil end
     local d, near = Recorder.nearest(pos)
+    if Match.ended then
+      -- a partida já tinha acabado: não é recusa do servidor
+      log(string.format("torre %d (%s): a partida acabou antes do ID chegar — fora do macro (não foi recusa comprovada)", n, name))
+      return
+    end
+    ev.refused = true
     log(string.format("torre %d (%s) RECUSADA pelo servidor: sem ID em %ss | posição %.3f, %.3f | vizinha mais próxima: %s a %s",
       n, name, tostring(CONFIG.RecordPlaceWait), pos.X, pos.Z,
       near and ("torre " .. near) or "nenhuma", d and string.format("%.3f", d) or "-"))
     Toast.show(string.format(Lang.t("placeRefused"), n), 5)
   end)
+end
+-- soma dos níveis PEDIDOS no caminho p da torre n, até o evento "upto" (inclusive)
+function Recorder.requested(n, p, upto)
+  local total = 0
+  for _, o in ipairs(Recorder.events) do
+    if o.type == "UPGRADE" and o.tn == n and o.up and o.up[1] == p and not o.stale then
+      total += o.up[2] or 0
+    end
+    if o == upto then break end
+  end
+  return total
 end
 Recorder.handlers.TowerUpgradeRequest = function(id, path, qty)
   local n = Reg.byId[id]
@@ -2037,29 +2169,30 @@ Recorder.handlers.TowerUpgradeRequest = function(id, path, qty)
   end
   local p, q = tonumber(path) or 1, tonumber(qty) or 1
   local ev = Recorder.add("UPGRADE", string.format("%d,%d,%d,%s", n, p, q, fmtMult()))
-  ev.up = { p, q }
+  ev.up, ev.tn, ev.reqAt = { p, q }, n, os.clock()
   local queue = Recorder.upQ[id]
   if not queue then queue = {}; Recorder.upQ[id] = queue end
+  -- um pedido novo no mesmo caminho encerra pedidos anteriores já (parcialmente) atendidos
+  for i = #queue, 1, -1 do
+    local o = queue[i]
+    if o.up and o.up[1] == p and (o.got or 0) > 0 then table.remove(queue, i) end
+  end
   queue[#queue + 1] = ev
   local tw = Reg.byNum[n]
   if tw then
-    tw.upCount = tw.upCount or {}
-    tw.upCount[p] = (tw.upCount[p] or 0) + q
     local cash = Cash.peek()
-    log(string.format("UPGRADE gravado: torre %d (%s) | caminho %d | +%d | nível do caminho: %d%s",
-      n, tostring(tw.name), p, q, tw.upCount[p], cash and (" | dinheiro: " .. fmtNum(cash)) or ""))
+    log(string.format("UPGRADE gravado: torre %d (%s) | caminho %d | +%d | níveis confirmados até agora: %s%s",
+      n, tostring(tw.name), p, q, lvText(tw), cash and (" | dinheiro: " .. fmtNum(cash)) or ""))
+    local gen = Reg.gen
     task.delay(5, function()
-      if Recorder.active and not ev.ok then
-        tw.upCount[p] = math.max(0, (tw.upCount[p] or 0) - q)
-        local c1, c2 = 0, 0
-        for _, x in ipairs(tw.seq) do
-          if x == 1 then c1 += 1 elseif x == 2 then c2 += 1 end
-        end
-        local c = Cash.peek()
-        log(string.format("UPGRADE sem confirmação: torre %d (%s) caminho %d | níveis confirmados: caminho 1 = %d, caminho 2 = %d | dinheiro %s — mantido no macro mesmo assim (se o jogo recusou, o replay vai travar nele)",
-          n, tostring(tw.name), p, c1, c2, c and fmtNum(c) or "N/A"))
-        Toast.show(string.format(Lang.t("upUnconfirmed"), n, p), 5)
-      end
+      if UNLOADED or not Recorder.active or Reg.gen ~= gen or (ev.got or 0) >= q then return end
+      local want = Recorder.requested(n, p, ev)
+      local have = tw.lv and tw.lv[p] or 0
+      if have >= want then return end -- os níveis chegaram (confirmação creditada a outro pedido)
+      local c = Cash.peek()
+      log(string.format("UPGRADE sem confirmação: torre %d (%s) caminho %d | pedido até aqui: %d | nível confirmado: %d | %s | dinheiro %s — sai do macro se o servidor realmente recusou",
+        n, tostring(tw.name), p, want, have, lvText(tw), c and fmtNum(c) or "N/A"))
+      Toast.show(string.format(Lang.t("upUnconfirmed"), n, p), 5)
     end)
   end
 end
@@ -2143,22 +2276,46 @@ function Recorder.spy(remote, ...)
   local h = Recorder.handlers[name]
   if h then h(...) end
 end
--- cada upgrade confirmado vira NÍVEIS na sequência da torre (tw.seq = lista de caminhos),
--- que é a receita usada pelo Auto Replace para reconstruir a torre
-function Recorder.confirmUp(id)
+-- Recebe os níveis REAIS que o servidor aplicou (id, caminho, quantos níveis novos) e credita
+-- aos pedidos DAQUELA torre e DAQUELE caminho (nunca em fila única entre caminhos).
+-- (tw.seq já é preenchido por Reg.setLevels; aqui só se marca qual pedido foi atendido.)
+function Recorder.confirmUp(id, path, count)
   if not Recorder.active then return end
+  local n = Reg.byId[id]
+  local tw = n and Reg.byNum[n]
+  if not tw or tw.replacing then return end -- reconstrução do Auto Replace não é pedido gravado
   local q = Recorder.upQ and Recorder.upQ[id]
-  local ev = q and table.remove(q, 1)
-  if ev then
-    ev.ok = true
-    local n = Reg.byId[id]
-    local tw = n and Reg.byNum[n]
-    if tw and ev.up then
-      for _ = 1, math.max(1, math.floor(tonumber(ev.up[2]) or 1)) do
-        tw.seq[#tw.seq + 1] = ev.up[1]
+  local left = math.floor(tonumber(count) or 0)
+  if not q or left <= 0 then return end
+  local now = os.clock()
+  local i = 1
+  while left > 0 and i <= #q do
+    local ev = q[i]
+    local u = ev.up
+    if u and u[1] == path then
+      local later = false
+      for j = i + 1, #q do
+        if q[j].up and q[j].up[1] == path then later = true; break end
       end
+      if (ev.got or 0) == 0 and later and now - (ev.reqAt or now) > 5 then
+        -- pedido antigo sem resposta e já existe outro mais novo no mesmo caminho: foi recusado
+        ev.stale = true
+        table.remove(q, i)
+        log(string.format("upgrade sem resposta do servidor (provável recusa): torre %d (%s) caminho %d", n, tostring(tw.name), path))
+      else
+        local take = math.min((u[2] or 1) - (ev.got or 0), left)
+        if take <= 0 then
+          table.remove(q, i)
+        else
+          ev.got = (ev.got or 0) + take
+          ev.ok = true
+          left -= take
+          if ev.got >= (u[2] or 1) then table.remove(q, i) else i += 1 end
+        end
+      end
+    else
+      i += 1
     end
-    log(string.format("UPGRADE confirmado pelo servidor: torre %s (%s)", tostring(n), tw and tostring(tw.name) or "?"))
   end
 end
 function Recorder.installSpy()
@@ -2205,10 +2362,72 @@ function Recorder.start()
   Toast.show(Lang.t("recStarted"), 2.5)
   Gui.refresh(true)
 end
+-- Ao parar: confere cada UPGRADE gravado com os níveis REAIS do servidor.
+--  · pedido recusado (sem resposta / caminho travado pela regra / níveis já todos contados) -> removido
+--  · pedido atendido só em parte (ex.: Ctrl+E/R sem dinheiro para tudo) -> quantidade corrigida
+--  · sem prova de recusa -> mantido
+function Recorder.reconcile(events)
+  local PR = CONFIG.PathRule or { LockAt = 3, OtherMax = 2 }
+  local now = os.clock()
+  local credit, sim = {}, {}
+  local function slot(t, k)
+    local s = t[k]
+    if not s then s = { 0, 0 }; t[k] = s end
+    return s
+  end
+  for _, ev in ipairs(events) do
+    local u = ev.type == "UPGRADE" and ev.up
+    if u and ev.tn and (u[1] == 1 or u[1] == 2) then
+      local c = slot(credit, ev.tn)
+      c[u[1]] += ev.got or 0
+    end
+  end
+  local removed, adjusted = 0, 0
+  for _, ev in ipairs(events) do
+    local u = ev.type == "UPGRADE" and ev.up
+    if u and ev.tn and (u[1] == 1 or u[1] == 2) then
+      local tn, p, q = ev.tn, u[1], u[2] or 1
+      local tw = Reg.byNum[tn]
+      local s = slot(sim, tn)
+      local c = slot(credit, tn)
+      local got = ev.got or 0
+      local calm = tw ~= nil and (tw.deaths or 0) == 0 and tw.lv ~= nil
+      local keep, newQ, why = true, nil, nil
+      if got > 0 then
+        if calm and got < q and c[p] == (tw.lv[p] or 0) then newQ = got end
+      elseif ev.stale then
+        keep, why = false, "sem resposta do servidor"
+      elseif s[3 - p] >= PR.LockAt and s[p] >= PR.OtherMax then
+        keep, why = false, "regra do jogo: o outro caminho já está no nível " .. PR.LockAt
+      elseif calm and now - (ev.reqAt or now) > 3 and c[p] >= (tw.lv[p] or 0) then
+        keep, why = false, "o servidor não aplicou nenhum nível"
+      end
+      if not keep then
+        ev.drop = true
+        removed += 1
+        log(string.format("upgrade recusado removido do macro: torre %d caminho %d (%s)", tn, p, why))
+      else
+        if newQ then
+          ev.up[2] = newQ
+          ev.data = (ev.data:gsub("^(%d+,%d+,)%d+", "%1" .. newQ))
+          adjusted += 1
+          log(string.format("upgrade ajustado: torre %d caminho %d | pedido %d, aplicado %d", tn, p, q, newQ))
+          s[p] += newQ
+        elseif got > 0 then
+          s[p] += got
+        else
+          s[p] += q
+        end
+      end
+    end
+  end
+  return removed, adjusted
+end
 function Recorder.stop()
   if not Recorder.active then return end
   Recorder.active = false
   local events, towers, seen, unc = {}, {}, {}, 0
+  local rmUp, adjUp = Recorder.reconcile(Recorder.events)
   -- 1º passo: quais torres entram no macro (PLACE com ID confirmado) e a numeração nova, sem buracos
   local map, mapTxt, nextNew, refused, noId = {}, {}, 1, 0, 0
   for _, ev in ipairs(Recorder.events) do
@@ -2230,7 +2449,9 @@ function Recorder.stop()
   local renamed, lost = false, 0
   for _, ev in ipairs(Recorder.events) do
     local keep = true
-    if ev.type == "PLACE" then
+    if ev.drop then
+      keep = false
+    elseif ev.type == "PLACE" then
       local new = map[ev.n]
       local rest = ev.data:match("^%d+(,.*)$")
       if new and rest then
@@ -2248,8 +2469,8 @@ function Recorder.stop()
           ev.data = tostring(new) .. rest
           renamed = true
         end
-        if ev.type == "UPGRADE" and not ev.ok then
-          unc += 1 -- mantém: confirmação perdida não pode apagar nível do macro
+        if ev.type == "UPGRADE" and (ev.got or 0) == 0 then
+          unc += 1 -- mantido: sem prova de recusa
         end
       else
         keep = false
@@ -2268,7 +2489,9 @@ function Recorder.stop()
     nextNew - 1, refused, noId))
   if renamed then log("numeração ajustada (torres recusadas saíram do macro): " .. table.concat(mapTxt, ", ")) end
   if lost > 0 then log(lost .. " evento(s) de torres descartadas foram removidos do macro") end
-  if unc > 0 then log(unc .. " upgrade(s) sem confirmação — mantidos no macro") end
+  if rmUp > 0 then log(rmUp .. " upgrade(s) recusado(s) removido(s) do macro") end
+  if adjUp > 0 then log(adjUp .. " upgrade(s) com quantidade corrigida pelos níveis reais") end
+  if unc > 0 then log(unc .. " upgrade(s) sem confirmação, sem prova de recusa — mantidos no macro") end
   if Recorder.unknown > 0 then Toast.show(Lang.t("unknownTower"), 4) end
   if #events == 0 then
     Toast.show(Lang.t("emptyRec"), 2.5)
@@ -2414,10 +2637,18 @@ function Offsets.time(i)
   local c = Offsets.cur
   return c and tonumber(c.t[i]) or 0
 end
+-- deslocamento de posição: o TOTAL (distância) nunca passa de Offsets.Max
 function Offsets.pos(i)
   local c = Offsets.cur
   if not c then return 0, 0 end
-  return tonumber(c.px[i]) or 0, tonumber(c.pz[i]) or 0
+  local dx, dz = tonumber(c.px[i]) or 0, tonumber(c.pz[i]) or 0
+  local R = tonumber(CONFIG.Offsets.Max) or 0.02
+  local d = math.sqrt(dx * dx + dz * dz)
+  if R > 0 and d > R then
+    local k = R / d
+    dx, dz = dx * k, dz * k
+  end
+  return dx, dz
 end
 -- ============================================================
 --  REPLAYER
@@ -2431,15 +2662,6 @@ local function warnOnce(key, msg, dur)
 end
 local function retryDelay(n)
   return math.min(CONFIG.ReplaceRetry * 1.5 ^ (n - 1), 2) + rand(0, 0.25)
-end
--- níveis confirmados por caminho (tw.seq = lista de caminhos, um item por nível)
-local function seqCountIn(list, p)
-  local c = 0
-  for _, x in ipairs(list or {}) do if x == p then c += 1 end end
-  return c
-end
-local function lvText(tw)
-  return string.format("caminho 1 = %d, caminho 2 = %d", seqCountIn(tw.seq, 1), seqCountIn(tw.seq, 2))
 end
 -- ---------- geometria: distância entre torres (plano X/Z) ----------
 local CLOSE_RANGE = 6 -- só pares gravados a menos disso entre si importam
@@ -2475,18 +2697,15 @@ local function nearestInfo(tw)
   end
   return best, bd, brec
 end
--- candidatas de posição (todas dentro de ±0.02 da gravada): primeiro as que respeitam a
--- distância gravada (na ordem de preferência: o deslocamento sorteado vem primeiro),
+-- candidatas de posição (todas com deslocamento TOTAL ≤ Offsets.Max da posição gravada):
+-- primeiro as que respeitam a distância gravada (o deslocamento sorteado vem primeiro),
 -- depois as de maior folga
 function Replayer.posCandidates(tw, dx, dz)
   local b = tw.base
-  local raw = { { dx, dz }, { dx / 2, dz / 2 }, { -dx, -dz }, { 0, 0 } }
   local R = CONFIG.Offsets.Max or 0.02
-  for _, a in ipairs({ -R, 0, R }) do
-    for _, c in ipairs({ -R, 0, R }) do
-      if a ~= 0 or c ~= 0 then raw[#raw + 1] = { a, c } end
-    end
-  end
+  local h = R / math.sqrt(2)
+  local raw = { { dx, dz }, { dx / 2, dz / 2 }, { -dx, -dz }, { 0, 0 },
+    { R, 0 }, { -R, 0 }, { 0, R }, { 0, -R }, { h, h }, { h, -h }, { -h, h }, { -h, -h } }
   local list = {}
   for i, c in ipairs(raw) do
     local p = Vector3.new(b.X + c[1], b.Y, b.Z + c[2])
@@ -2500,6 +2719,31 @@ function Replayer.posCandidates(tw, dx, dz)
     return x.i < y.i
   end)
   return list
+end
+-- aviso ao dar PLAY: pares de torres do macro mais perto que MinSpacing
+function Replayer.checkSpacing(macro)
+  local minSp = tonumber(CONFIG.Offsets.MinSpacing) or 0
+  if minSp <= 0 then return end
+  local list = {}
+  for _, ev in ipairs(macro.events or {}) do
+    if ev.type == "PLACE" then
+      local f = split(ev.data)
+      local n, x, z = tonumber(f[1]), tonumber(f[3]), tonumber(f[5])
+      if n and x and z then list[#list + 1] = { n = n, x = x, z = z } end
+    end
+  end
+  local count = 0
+  for i = 1, #list do
+    for j = i + 1, #list do
+      local dx, dz = list[i].x - list[j].x, list[i].z - list[j].z
+      local d = math.sqrt(dx * dx + dz * dz)
+      if d < minSp then
+        count += 1
+        log(string.format("torres %d e %d a %.3f do macro — pode ser recusado", list[i].n, list[j].n, d))
+      end
+    end
+  end
+  if count > 0 then Toast.show(string.format(Lang.t("spacingPairs"), count), 6) end
 end
 -- aprende quanto custa a torre: dinheiro antes - dinheiro logo depois de colocar (menor amostra)
 local function learnCost(name, before)
@@ -2534,7 +2778,6 @@ function Replayer.placeOnce(tw, attempt)
       Replayer.lastPlaceErr = "ok=" .. tostring(ok) .. " res=" .. tostring(res)
       return false
     end
-    tw.upSentAt = nil -- torre nova: nenhuma confirmação de upgrade antiga vale
     learnCost(tw.name, before)
     local used = stampPick(attempt)
     if Cfg.get("placestamp", "clock") ~= used then
@@ -2556,7 +2799,7 @@ function Replayer.waitId(tw)
 end
 -- coloca a torre. Falha de dois tipos (o log diz qual):
 --   · sem dinheiro  -> espera o dinheiro subir (sem limite)
---   · servidor RECUSOU com dinheiro de sobra -> tenta outras posições (±0.02); com canSkip,
+--   · servidor RECUSOU com dinheiro de sobra -> tenta outras posições (±0.02 no total); com canSkip,
 --     depois de PlaceRefuseSkip recusas devolve (false, "refused") para o macro seguir
 function Replayer.place(tw, maxWait, halt, canSkip)
   halt = halt or abort
@@ -2599,13 +2842,15 @@ function Replayer.place(tw, maxWait, halt, canSkip)
   end
   return false
 end
--- torre pulada pelo servidor: continua tentando em segundo plano (sem travar o macro)
+-- torre pulada pelo servidor: continua tentando em segundo plano (sem travar o macro).
+-- Quando entra, refaz os upgrades/alvos que o macro já tinha passado enquanto ela estava fora (tw.missed).
 function Replayer.retryLater(tw)
   if tw.bg then return end
   tw.bg = true
   local gen = Reg.gen
   task.spawn(function()
     local k = 0
+    local entered = false
     while not abort() and not Match.ended and Reg.gen == gen and not tw.sold and not tw.alive do
       local t0 = os.clock()
       while os.clock() - t0 < CONFIG.PlaceRetryLater and not abort() and not Match.ended and not tw.sold do
@@ -2615,56 +2860,105 @@ function Replayer.retryLater(tw)
       k += 1
       if tw.cands and #tw.cands > 0 then tw.pos = tw.cands[k % #tw.cands + 1].pos end
       if Replayer.placeOnce(tw, 1) then
+        tw.catching = (tw.missed ~= nil and #tw.missed > 0)
         tw.alive, tw.skipped = true, false
-        log(string.format("torre %d (%s) colocada em segundo plano (tentativa %d) — níveis que faltam: o nível máximo da última wave completa", tw.n, tostring(tw.name), k))
+        entered = true
+        log(string.format("torre %d (%s) colocada em segundo plano (tentativa %d)", tw.n, tostring(tw.name), k))
         break
       end
     end
+    if entered and tw.catching then Replayer.catchUp(tw, gen) end
+    tw.catching = false
     tw.bg = false
   end)
 end
--- um envio de upgrade + espera da confirmação do servidor.
--- tw.upSentAt = momento do PRIMEIRO envio deste nível: uma confirmação atrasada
--- de uma tentativa anterior ainda conta (não gasta dinheiro duas vezes).
-function Replayer.upgradeOnce(tw, path, qty)
-  if not tw.id then task.wait(0.1); return false end
-  if tw.upSentAt and (Net.upAt[tw.id] or 0) >= tw.upSentAt then
-    tw.upSentAt = nil
-    return true
+-- refaz, na ordem do macro, o que a torre perdeu enquanto estava pulada
+function Replayer.catchUp(tw, gen)
+  local list = tw.missed
+  tw.missed = nil
+  local function halt() return abort() or Match.ended or Reg.gen ~= gen or tw.sold end
+  if not list or #list == 0 then return end
+  log(string.format("torre %d (%s) recuperada: refazendo %d evento(s) que o macro já tinha passado", tw.n, tostring(tw.name), #list))
+  local t0 = os.clock()
+  while not tw.id and not halt() and os.clock() - t0 < 10 do task.wait(0.2) end
+  for _, ev in ipairs(list) do
+    if halt() then break end
+    local f = split(ev.data)
+    if ev.type == "UPGRADE" then
+      local path, qty = tonumber(f[2]), tonumber(f[3])
+      if path and qty then Replayer.upgrade(tw, path, qty, math.huge, halt) end
+    elseif ev.type == "TARGET" then
+      local idx = tonumber(f[2])
+      if idx and tw.id then
+        Act.run(function() return Net.fire("ChangeQueryType", tw.id, idx) end)
+        tw.target = idx
+      end
+    end
   end
+  log(string.format("torre %d (%s) recuperada: níveis agora — %s", tw.n, tostring(tw.name), lvText(tw)))
+end
+-- regra do jogo (CONFIG.PathRule): com um caminho no nível LockAt, o outro fica limitado a OtherMax
+function Replayer.pathBlocked(tw, path)
+  local PR = CONFIG.PathRule
+  if not PR or (path ~= 1 and path ~= 2) then return false end
+  local lv = tw.lv or { 0, 0 }
+  return (lv[3 - path] or 0) >= PR.LockAt and (lv[path] or 0) >= PR.OtherMax
+end
+-- UM envio de upgrade + espera da confirmação (evento do servidor). Sucesso = o nível REAL
+-- do caminho (tw.lv) chegou em "target". A espera cresce a cada tentativa sem resposta
+-- (UpgradeConfirmWait -> UpgradeConfirmMax) para não reenviar enquanto o servidor ainda processa.
+function Replayer.upgradeOnce(tw, path, attempt, target, halt)
+  halt = halt or abort
+  tw.lv = tw.lv or { 0, 0 }
+  target = target or ((tw.lv[path] or 0) + 1)
+  if (tw.lv[path] or 0) >= target then return true end
+  if not tw.id then task.wait(0.1); return false end
   local id = tw.id
-  local ok = Act.run(function()
-    local t0 = os.clock()
-    if not tw.upSentAt then tw.upSentAt = t0 end
+  local wait = math.min(CONFIG.UpgradeConfirmWait * 1.5 ^ ((attempt or 1) - 1), CONFIG.UpgradeConfirmMax)
+  local sent = Act.run(function()
     Cash.mark = Cash.seq
-    Net.fire("TowerUpgradeRequest", id, path, qty)
-    local hit = waitEvent(Net.upBind, CONFIG.UpgradeConfirmWait, function(eid) return eid == id end)
-    if not hit and (Net.upAt[id] or 0) < tw.upSentAt then return false end
-    tw.upSentAt = nil
-    return true
+    return Net.fire("TowerUpgradeRequest", id, path, 1)
   end)
-  if not ok then Cash.pause(CONFIG.CashRetryMax) end
+  if not sent then return false end
+  local deadline = os.clock() + wait
+  while (tw.lv[path] or 0) < target and os.clock() < deadline and not halt() and not Match.ended do
+    waitEvent(Net.upBind, math.max(0.05, deadline - os.clock()), function(eid) return eid == id end)
+  end
+  local ok = (tw.lv[path] or 0) >= target
+  if not ok and not halt() and not Match.ended then Cash.pause(CONFIG.CashRetryMax) end
   return ok
 end
--- qty > 1 é enviado NÍVEL POR NÍVEL e cada nível confirmado entra em tw.seq.
--- Se a torre morrer no meio, espera ela ser recolocada e continua do nível em que parou.
--- rebuild=true: usado pelo Auto Replace (não grava em tw.seq, só refaz os níveis).
+-- qty > 1 é enviado NÍVEL POR NÍVEL. Progresso = tw.lv (níveis reais do servidor).
+-- Se a torre morrer no meio, espera ela ser recolocada e continua.
+-- rebuild=true: usado pelo Auto Replace (a receita tw.seq não é alterada: tw.replacing).
+-- Devolve true, ou (false, "rule") se a regra do jogo impede o nível.
 -- CONFIG.UpgradeStuckSkip > 0: nível sem confirmação por esse tempo, com dinheiro acima de
 -- PlaceRichCash, é pulado (nunca no rebuild). 0 = espera para sempre.
 function Replayer.upgrade(tw, path, qty, maxWait, halt, rebuild)
   halt = halt or abort
   qty = math.max(1, math.floor(tonumber(qty) or 1))
+  tw.lv = tw.lv or { 0, 0 }
   local spent, lastLog = 0, 0
   local skipAfter = tonumber(CONFIG.UpgradeStuckSkip) or 0
   for lvl = 1, qty do
-    local done, attempt, stuck = false, 0, 0
+    local attempt, stuck = 0, 0
+    local target = (tw.lv[path] or 0) + 1
+    local done = false
     while not halt() and not Match.ended do
       if not rebuild and (tw.dead or tw.replacing) then
         if not Replayer.waitAlive(tw) then return false end
+        target = (tw.lv[path] or 0) + 1 -- torre recolocada: níveis recomeçam do que foi refeito
+      end
+      if (tw.lv[path] or 0) >= target then done = true; break end
+      if Replayer.pathBlocked(tw, path) then
+        log(string.format("upgrade torre %d (%s) caminho %d PULADO pela regra do jogo (o outro caminho está no nível %d e este no %d) | níveis: %s",
+          tw.n, tostring(tw.name), path, CONFIG.PathRule.LockAt, tw.lv[path] or 0, lvText(tw)))
+        if not rebuild then Toast.show(string.format(Lang.t("ruleSkip"), tw.n, path), 4) end
+        return false, "rule"
       end
       local a = os.clock()
-      if Replayer.upgradeOnce(tw, path, 1) then done = true; break end
       attempt += 1
+      if Replayer.upgradeOnce(tw, path, attempt, target, halt) then done = true; break end
       local cash = Cash.peek()
       if attempt == 1 or os.clock() - lastLog > 15 then
         lastLog = os.clock()
@@ -2683,7 +2977,6 @@ function Replayer.upgrade(tw, path, qty, maxWait, halt, rebuild)
       if spent > maxWait then return false end
     end
     if not done then return false end
-    if not rebuild then tw.seq[#tw.seq + 1] = path end
   end
   return true
 end
@@ -2735,10 +3028,10 @@ function Replayer.exec(ev)
   if typ == "PLACE" then
     local n, x, y, z = tonumber(f[1]), tonumber(f[3]), tonumber(f[4]), tonumber(f[5])
     if not (n and f[2] and x and y and z) then log("PLACE inválido no macro, ignorado"); return end
-    local dx, dz = Offsets.pos(ev.idx or 0)
+    local dx, dz = Offsets.pos(ev.idx or 0) -- deslocamento total já limitado a Offsets.Max
     local base = Vector3.new(x, y, z)
     local tw = { n = n, name = f[2], base = base, pos = Vector3.new(x + dx, y, z + dz), rot = tonumber(f[6]) or 0,
-      seq = {}, alive = false, deaths = 0 }
+      seq = {}, lv = { 0, 0 }, alive = false, deaths = 0 }
     Reg.add(tw)
     -- escolhe o deslocamento que NÃO deixa a torre mais perto do vizinho do que na gravação
     tw.cands = Replayer.posCandidates(tw, dx, dz)
@@ -2767,10 +3060,18 @@ function Replayer.exec(ev)
   local n = tonumber(f[1])
   local tw = n and Reg.byNum[n]
   if not tw then log("evento " .. typ .. " ignorado: torre " .. tostring(n) .. " não existe no replay"); return end
-  -- torre pulada (servidor recusou a colocação): os passos dela não rodam
+  -- torre pulada (servidor recusou a colocação): guarda upgrades/alvos para refazer se ela entrar depois
   if tw.skipped and not tw.alive then
-    if typ == "SELL" then tw.sold = true end
-    log("evento " .. typ .. " ignorado: torre " .. n .. " (" .. tostring(tw.name) .. ") foi pulada — servidor recusou a colocação")
+    if typ == "SELL" then
+      tw.sold = true
+      log("evento SELL ignorado: torre " .. n .. " (" .. tostring(tw.name) .. ") foi pulada — servidor recusou a colocação")
+    elseif typ == "UPGRADE" or typ == "TARGET" then
+      tw.missed = tw.missed or {}
+      tw.missed[#tw.missed + 1] = ev
+      log("evento " .. typ .. " guardado: torre " .. n .. " (" .. tostring(tw.name) .. ") foi pulada — será refeito se ela entrar em segundo plano")
+    else
+      log("evento " .. typ .. " ignorado: torre " .. n .. " (" .. tostring(tw.name) .. ") foi pulada — servidor recusou a colocação")
+    end
     return
   end
   -- vender uma torre que já morreu: não gasta dinheiro recolocando só para vender
@@ -2779,6 +3080,8 @@ function Replayer.exec(ev)
     log("torre " .. n .. " já estava morta — venda dispensada, reconstrução cancelada")
     return
   end
+  -- espera a recuperação em segundo plano terminar (mantém a ordem dos eventos da torre)
+  while tw.catching and not abort() and not Match.ended do task.wait(0.2) end
   if not Replayer.waitAlive(tw) then
     log("evento " .. typ .. " ignorado: torre " .. n .. " (" .. tostring(tw.name) .. ") não está viva")
     return
@@ -2790,8 +3093,11 @@ function Replayer.exec(ev)
   if typ == "UPGRADE" then
     local path, qty = tonumber(f[2]), tonumber(f[3])
     if path and qty then
-      if Replayer.upgrade(tw, path, qty, CONFIG.UpgradeMaxWait) then
+      local ok, why = Replayer.upgrade(tw, path, qty, CONFIG.UpgradeMaxWait)
+      if ok then
         log(string.format("torre %d (%s): níveis confirmados — %s", n, tostring(tw.name), lvText(tw)))
+      elseif why == "rule" then
+        log(string.format("torre %d (%s): upgrade do caminho %d não aplicado (regra do jogo) — %s", n, tostring(tw.name), path, lvText(tw)))
       else
         log("upgrade da torre " .. n .. " interrompido (" .. lvText(tw) .. ")")
       end
@@ -2871,8 +3177,9 @@ function AutoReplace.waitFor(tw)
   if k then return CONFIG.ReviveWait end
   return CONFIG.ReplaceDelay
 end
--- Recoloca a torre e refaz CADA nível confirmado (tw.seq), um por vez.
--- Se a torre morrer de novo no meio, para e reagenda; no fim loga o que conseguiu.
+-- Recoloca a torre e refaz CADA nível da receita (tw.seq, na ordem em que foram comprados),
+-- um por vez, esperando o nível REAL (tw.lv) subir. Se a torre morrer de novo no meio,
+-- para e reagenda; no fim loga o que conseguiu.
 function AutoReplace.job(tw, gen)
   local function base()
     return UNLOADED or Match.ended or Reg.gen ~= gen or tw.sold
@@ -2881,17 +3188,20 @@ function AutoReplace.job(tw, gen)
   local d0 = tw.deaths or 0
   local function haltPlace() return base() or not tw.dead end
   local function haltUp() return base() or tw.dead or (tw.deaths or 0) ~= d0 end
+  -- receita guardada ANTES da reconstrução (tw.replacing impede que ela seja alterada)
+  local snap = {}
+  for i, p in ipairs(tw.seq) do snap[i] = p end
   if Replayer.place(tw, math.huge, haltPlace) then
     if (tw.deaths or 0) == d0 then tw.dead, tw.alive = false, true end
-    local snap = {}
-    for i, p in ipairs(tw.seq) do snap[i] = p end
-    local got = { 0, 0 }
+    local t0 = os.clock()
+    while (tw.idAt or 0) <= 0 and os.clock() - t0 < 5 and not haltUp() do task.wait(0.1) end
+    log(string.format("reconstruindo torre %d (%s): caminho 1 = %d, caminho 2 = %d",
+      tw.n, tostring(tw.name), seqCountIn(snap, 1), seqCountIn(snap, 2)))
     local stopped = false
     for _, p in ipairs(snap) do
       if haltUp() then stopped = true; break end
-      if Replayer.upgrade(tw, p, 1, math.huge, haltUp, true) then
-        if p == 1 or p == 2 then got[p] += 1 end
-      else
+      local ok, why = Replayer.upgrade(tw, p, 1, math.huge, haltUp, true)
+      if not ok and why ~= "rule" then
         stopped = true
         break
       end
@@ -2899,8 +3209,9 @@ function AutoReplace.job(tw, gen)
     if not haltUp() and tw.target and tw.id then
       Act.run(function() return Net.fire("ChangeQueryType", tw.id, tw.target) end)
     end
+    local lv = tw.lv or { 0, 0 }
     log(string.format("torre %d (%s) recolocada: caminho 1 = %d/%d, caminho 2 = %d/%d%s",
-      tw.n, tostring(tw.name), got[1], seqCountIn(snap, 1), got[2], seqCountIn(snap, 2),
+      tw.n, tostring(tw.name), lv[1] or 0, seqCountIn(snap, 1), lv[2] or 0, seqCountIn(snap, 2),
       stopped and " (INTERROMPIDA — morreu de novo ou partida acabou)" or ""))
   end
   tw.replacing = false
@@ -2932,6 +3243,7 @@ end
 --  Quando chega a wave do "# Waves=" do macro (e os passos gravados acabaram), sobe cada torre:
 --  começa pelo caminho mais usado, depois o outro. Sem confirmação do servidor várias vezes
 --  seguidas = caminho no máximo (testa de novo de tempos em tempos, caso fosse só dinheiro).
+--  Respeita a regra do jogo (um caminho no nível 3 limita o outro ao nível 2).
 --  Pausa enquanto houver torre morta/sendo recolocada (o Auto Replace tem prioridade).
 -- ============================================================
 local MaxOut = {}
@@ -2971,25 +3283,31 @@ function MaxOut.run(macro)
           state[tw] = st
         end
         while not halt() and not tw.dead and not tw.replacing do
-          local order = (seqCountIn(tw.seq, 2) > seqCountIn(tw.seq, 1)) and { 2, 1 } or { 1, 2 }
+          local order = ((tw.lv and tw.lv[2] or 0) > (tw.lv and tw.lv[1] or 0)) and { 2, 1 } or { 1, 2 }
           local did = false
           for _, p in ipairs(order) do
             local s = st[p]
             if not s.maxed or os.clock() >= s.retryAt then
-              if Replayer.upgradeOnce(tw, p, 1) then
-                tw.seq[#tw.seq + 1] = p
+              if Replayer.pathBlocked(tw, p) then
+                if not s.maxed then
+                  log(string.format("nível máximo: torre %d (%s) caminho %d travado pela regra do jogo (%s)",
+                    tw.n, tostring(tw.name), p, lvText(tw)))
+                end
+                s.maxed, s.retryAt, s.fails = true, os.clock() + MO.RecheckEvery, MO.FailsToMax - 1
+              elseif Replayer.upgradeOnce(tw, p, 1, nil, halt) then
                 s.fails, s.maxed = 0, false
                 did, progressed = true, true
                 break
-              end
-              s.fails += 1
-              if s.fails >= MO.FailsToMax then
-                if not s.maxed then
-                  log(string.format("nível máximo: torre %d (%s) caminho %d sem mais upgrades (%d níveis)",
-                    tw.n, tostring(tw.name), p, seqCountIn(tw.seq, p)))
+              else
+                s.fails += 1
+                if s.fails >= MO.FailsToMax then
+                  if not s.maxed then
+                    log(string.format("nível máximo: torre %d (%s) caminho %d sem mais upgrades (%d níveis)",
+                      tw.n, tostring(tw.name), p, tw.lv and tw.lv[p] or 0))
+                  end
+                  s.maxed, s.retryAt = true, os.clock() + MO.RecheckEvery
+                  s.fails = MO.FailsToMax - 1
                 end
-                s.maxed, s.retryAt = true, os.clock() + MO.RecheckEvery
-                s.fails = MO.FailsToMax - 1
               end
             end
           end
@@ -3212,6 +3530,7 @@ function Replayer.prepare(name)
     Gui.refresh(true)
     return nil
   end
+  Replayer.checkSpacing(macro)
   return macro
 end
 function Replayer.play(name, resumed)
@@ -3344,6 +3663,28 @@ local function makeMacroRow(parent, index, name)
   btn.MouseButton1Click:Connect(function() Gui.selectMacro(name) end)
   return { btn = btn }
 end
+-- botão LOG: copia o histórico de mensagens [EYL] (últimas linhas) para a área de transferência;
+-- sem clipboard, salva em CONFIG.LogFile
+function Gui.copyLog()
+  local text = table.concat(LOGBUF, "\n")
+  local clip = setclipboard or toclipboard
+  if clip then
+    local ok = pcall(clip, text)
+    if ok then
+      Toast.show(string.format(Lang.t("logCopied"), #LOGBUF), 3)
+      return
+    end
+  end
+  if HAS_FS and writefile then
+    if not isfolder(CONFIG.SaveFolder) then pcall(makefolder, CONFIG.SaveFolder) end
+    local ok = pcall(writefile, CONFIG.LogFile, text)
+    if ok then
+      Toast.show(Lang.t("logSaved"), 4)
+      return
+    end
+  end
+  Toast.show(Lang.t("logFail"), 4)
+end
 function Gui.build()
   local sg = mk("ScreenGui", {
     Name = randName(), ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 9999,
@@ -3359,13 +3700,13 @@ function Gui.build()
   corner(root, 10)
   mk("UIStroke", { Color = THEME.border, Thickness = 1 }, root)
   local header = mk("Frame", { Name = "Header", Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1 }, root)
-  local drag = mk("Frame", { Name = "Drag", Size = UDim2.new(1, -104, 1, 0), BackgroundTransparency = 1, Active = true }, header)
+  local drag = mk("Frame", { Name = "Drag", Size = UDim2.new(1, -132, 1, 0), BackgroundTransparency = 1, Active = true }, header)
   makeDraggable(drag, root, function(x, y)
     local vp = viewport()
     return clamp(x, -CONFIG.GuiW + 90, vp.X - 90), clamp(y, 0, vp.Y - 44)
   end, function(moved) if moved then Gui.userMoved = true end end)
   local title = mk("TextLabel", {
-    Position = UDim2.new(0, 12, 0, 6), Size = UDim2.new(0, 240, 0, 22), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 12, 0, 6), Size = UDim2.new(0, 200, 0, 22), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = THEME.text,
     TextXAlignment = Enum.TextXAlignment.Left, Text = Lang.t("title"),
   }, header)
@@ -3378,6 +3719,8 @@ function Gui.build()
     corner(b, 6)
     return b
   end
+  local logBtn   = headerBtn("LOG", -126)
+  logBtn.TextSize = 10
   local langBtn  = headerBtn(string.upper(Lang.code), -94)
   local minBtn   = headerBtn("—", -62)
   local closeBtn = headerBtn("X", -30, THEME.danger)
@@ -3471,9 +3814,10 @@ function Gui.build()
   local macroScroll = mk("ScrollingFrame", {
     Position = UDim2.new(0, 4, 0, 4), Size = UDim2.new(1, -8, 1, -8), BackgroundTransparency = 1,
     BorderSizePixel = 0, ScrollBarThickness = 2, ScrollBarImageColor3 = THEME.accent,
-    CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    CanvasSize = UDim2.new(), AutoMatomaticCanvasSize = nil,
     ScrollingDirection = Enum.ScrollingDirection.Y,
   }, macroDrop)
+  macroScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
   mk("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, macroScroll)
   local footer = mk("TextLabel", {
     Position = UDim2.new(0, 12, 0, FOOTER_Y), Size = UDim2.new(0, 376, 0, 18), BackgroundTransparency = 1,
@@ -3506,7 +3850,7 @@ function Gui.build()
     end
   end)
   Gui.refs = {
-    title = title, langBtn = langBtn, minBtn = minBtn, closeBtn = closeBtn,
+    title = title, logBtn = logBtn, langBtn = langBtn, minBtn = minBtn, closeBtn = closeBtn,
     status = status, wave = waveLbl, recBtn = recBtn,
     toggles = { replace = tReplace, fast = tFast, claim = tClaim },
     claim = claimLbl,
@@ -3516,6 +3860,7 @@ function Gui.build()
   }
   closeBtn.MouseButton1Click:Connect(function() pcall(unload, true) end)
   minBtn.MouseButton1Click:Connect(function() Gui.toggleMinimize() end)
+  logBtn.MouseButton1Click:Connect(function() pcall(Gui.copyLog) end)
   langBtn.MouseButton1Click:Connect(function()
     Lang.set(Lang.code == "pt" and "en" or "pt")
     Gui.applyLang()
@@ -3833,6 +4178,7 @@ local function init()
   Lang.load()
   Reg.loadLearned()
   Toast.build()
+  Toast.start()
   AutoReplace.enabled = (Cfg.get("autoreplace", "on") == "on")
   Claim.enabled = (Cfg.get("autoclaim", "on") == "on")
   Claim.idleStatus()
@@ -3908,3 +4254,4 @@ local function init()
   Toast.show(Lang.t("loaded"), 4.5, true)
 end
 init()
+-- >>> FIM DA PARTE 2/2
