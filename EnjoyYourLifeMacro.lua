@@ -3743,9 +3743,53 @@ function Replayer.stop(keepResume)
   Gui.updateRows()
 end
 -- ============================================================
---  GUI
+--  GUI (barra lateral com abas: Description · Record & Replay · Miscellaneous · Credits)
 -- ============================================================
-local FOOTER_Y = 264
+local FOOTER_Y = 184
+-- tamanhos: barra lateral + área da aba (a janela ficou mais larga por causa da barra)
+Gui.SIDE_W, Gui.PAGE_W = 116, 400
+CONFIG.GuiW, CONFIG.GuiH = Gui.SIDE_W + Gui.PAGE_W, FOOTER_Y + 26
+-- ordem das abas
+Gui.TAB_ORDER = { "desc", "rec", "misc", "cred" }
+-- ------------------------------------------------------------
+--  TEXTOS DAS ABAS  (EDITE AQUI: descTitle e descBody são a aba Description)
+-- ------------------------------------------------------------
+Gui.TX = {
+  pt = {
+    tab_desc = "Description", tab_rec = "Record & Replay", tab_misc = "Miscellaneous", tab_cred = "Credits",
+    snapper = "Tower Snapper",
+    descTitle = "EYL — Enjoy Your Life",
+    descBody = [[Macro de gravação e replay para Tower Defense X.
+
+Record & Replay: grave suas jogadas com F7, pare com F8 e rode o macro salvo no botão PLAY.
+Miscellaneous: Auto Replace, Auto Claim, Fast Mode, Tower Snapper e Webhook.
+
+RightCtrl minimiza a janela. O botão LOG copia o histórico para você enviar quando precisar de ajuda.]],
+    roleOwner = "Dono", roleMain = "Programador principal", roleContrib = "Contribuidor",
+  },
+  en = {
+    tab_desc = "Description", tab_rec = "Record & Replay", tab_misc = "Miscellaneous", tab_cred = "Credits",
+    snapper = "Tower Snapper",
+    descTitle = "EYL — Enjoy Your Life",
+    descBody = [[Recording and replay macro for Tower Defense X.
+
+Record & Replay: record your plays with F7, stop with F8 and run the saved macro with the PLAY button.
+Miscellaneous: Auto Replace, Auto Claim, Fast Mode, Tower Snapper and Webhook.
+
+RightCtrl minimizes the window. The LOG button copies the history so you can send it when you need help.]],
+    roleOwner = "Owner", roleMain = "Main Programmer", roleContrib = "Contributor",
+  },
+}
+function Gui.tx(k)
+  local t = Gui.TX[Lang.code] or Gui.TX.pt
+  return t[k] or Gui.TX.pt[k] or k
+end
+-- créditos (nome, chave do cargo em Gui.TX)
+Gui.CREDITS = {
+  { "nxsdeltanasia", "roleOwner" },
+  { "Claude", "roleMain" },
+  { "RAXS0", "roleContrib" },
+}
 local function mk(class, props, parent)
   local inst = Instance.new(class)
   for k, v in pairs(props) do inst[k] = v end
@@ -3766,9 +3810,9 @@ local function setToggleUI(t, on)
   }):Play()
   if t.label then t.label.TextColor3 = on and THEME.text or THEME.sub end
 end
-local function makeToggle(parent, x, text)
+local function makeToggle(parent, x, y, w, text)
   local holder = mk("TextButton", {
-    Position = UDim2.new(0, x, 0, 80), Size = UDim2.new(0, 120, 0, 26),
+    Position = UDim2.new(0, x, 0, y), Size = UDim2.new(0, w, 0, 26),
     BackgroundColor3 = THEME.panel2, BorderSizePixel = 0, AutoButtonColor = false, Text = "",
   }, parent)
   corner(holder, 6)
@@ -3844,7 +3888,22 @@ function Gui.copyLog()
   end
   Toast.show(Lang.t("logFail"), 4)
 end
+-- troca de aba
+function Gui.setTab(key)
+  local r = Gui.refs
+  if not (r and r.pages and r.pages[key]) then return end
+  if key ~= "rec" and Gui.macrosOpen then Gui.toggleMacros() end
+  Gui.tab = key
+  for k, pg in pairs(r.pages) do pg.Visible = (k == key) end
+  for k, b in pairs(r.tabBtns) do
+    local on = (k == key)
+    b.BackgroundColor3 = on and THEME.accent or THEME.panel3
+    b.TextColor3 = on and THEME.accentText or THEME.text
+  end
+  Cfg.set("tab", key)
+end
 function Gui.build()
+  local SIDE, PAGE = Gui.SIDE_W, Gui.PAGE_W
   local sg = mk("ScreenGui", {
     Name = randName(), ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 9999,
     ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
@@ -3858,6 +3917,7 @@ function Gui.build()
   Gui.root = root
   corner(root, 10)
   mk("UIStroke", { Color = THEME.border, Thickness = 1 }, root)
+  -- ---------- cabeçalho ----------
   local header = mk("Frame", { Name = "Header", Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1 }, root)
   local drag = mk("Frame", { Name = "Drag", Size = UDim2.new(1, -132, 1, 0), BackgroundTransparency = 1, Active = true }, header)
   makeDraggable(drag, root, function(x, y)
@@ -3883,41 +3943,82 @@ function Gui.build()
   local langBtn  = headerBtn(string.upper(Lang.code), -94)
   local minBtn   = headerBtn("—", -62)
   local closeBtn = headerBtn("X", -30, THEME.danger)
+  -- ---------- barra lateral ----------
+  local sidebar = mk("Frame", {
+    Name = "Side", Position = UDim2.new(0, 0, 0, 34), Size = UDim2.new(0, SIDE, 1, -34), BackgroundTransparency = 1,
+  }, root)
+  mk("Frame", {
+    Name = "Divider", Position = UDim2.new(0, SIDE, 0, 6), Size = UDim2.new(0, 1, 1, -46),
+    BackgroundColor3 = THEME.border, BorderSizePixel = 0,
+  }, root)
+  local tabBtns = {}
+  for i, key in ipairs(Gui.TAB_ORDER) do
+    local b = mk("TextButton", {
+      Name = "Tab_" .. key, Position = UDim2.new(0, 8, 0, 8 + (i - 1) * 34), Size = UDim2.new(0, SIDE - 16, 0, 28),
+      BackgroundColor3 = THEME.panel3, BorderSizePixel = 0, AutoButtonColor = true,
+      Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = THEME.text,
+      TextTruncate = Enum.TextTruncate.AtEnd, Text = Gui.tx("tab_" .. key),
+    }, sidebar)
+    corner(b, 6)
+    b.MouseButton1Click:Connect(function() Gui.setTab(key) end)
+    tabBtns[key] = b
+  end
+  -- ---------- páginas (cada uma começa abaixo do cabeçalho) ----------
+  local pages = {}
+  local function mkPage(key)
+    local pg = mk("Frame", {
+      Name = "Page_" .. key, Position = UDim2.new(0, SIDE, 0, 34), Size = UDim2.new(0, PAGE, 1, -34),
+      BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false,
+    }, root)
+    pages[key] = pg
+    return pg
+  end
+  local pDesc, pRec, pMisc, pCred = mkPage("desc"), mkPage("rec"), mkPage("misc"), mkPage("cred")
+  -- ===== aba Description =====
+  local descTitle = mk("TextLabel", {
+    Position = UDim2.new(0, 12, 0, 6), Size = UDim2.new(0, 376, 0, 18), BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = THEME.accent,
+    TextXAlignment = Enum.TextXAlignment.Left, Text = Gui.tx("descTitle"),
+  }, pDesc)
+  local descBody = mk("TextLabel", {
+    Position = UDim2.new(0, 12, 0, 28), Size = UDim2.new(0, 376, 0, 122), BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = THEME.text, TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+    Text = Gui.tx("descBody"),
+  }, pDesc)
+  -- ===== aba Record & Replay =====
   local status = mk("TextLabel", {
-    Position = UDim2.new(0, 12, 0, 44), Size = UDim2.new(0, 116, 0, 26), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 12, 0, 10), Size = UDim2.new(0, 116, 0, 26), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.sub,
     TextXAlignment = Enum.TextXAlignment.Left, Text = "● " .. Lang.t("statusIdle"),
-  }, root)
+  }, pRec)
   local waveLbl = mk("TextLabel", {
-    Position = UDim2.new(0, 132, 0, 44), Size = UDim2.new(0, 110, 0, 26), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 132, 0, 10), Size = UDim2.new(0, 110, 0, 26), BackgroundTransparency = 1,
     Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = THEME.text,
     TextXAlignment = Enum.TextXAlignment.Left, Text = Lang.t("wave") .. ": N/A",
-  }, root)
+  }, pRec)
   local recBtn = mk("TextButton", {
-    Position = UDim2.new(0, 250, 0, 42), Size = UDim2.new(0, 138, 0, 30), BackgroundColor3 = THEME.accent,
+    Position = UDim2.new(0, 250, 0, 8), Size = UDim2.new(0, 138, 0, 30), BackgroundColor3 = THEME.accent,
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.accentText, Text = Lang.t("rec"),
-  }, root)
+  }, pRec)
   corner(recBtn, 7)
-  local tReplace = makeToggle(root, 12, Lang.t("autoReplace"))
-  local tFast    = makeToggle(root, 136, Lang.t("fastMode"))
-  local tClaim   = makeToggle(root, 260, Lang.t("autoClaim"))
   local speedTitle = mk("TextLabel", {
-    Position = UDim2.new(0, 12, 0, 112), Size = UDim2.new(0, 140, 0, 16), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 12, 0, 46), Size = UDim2.new(0, 140, 0, 16), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.sub,
     TextXAlignment = Enum.TextXAlignment.Left, Text = Lang.t("speedTitle"),
-  }, root)
+  }, pRec)
   local speedCur = mk("TextLabel", {
-    Position = UDim2.new(1, -132, 0, 112), Size = UDim2.new(0, 120, 0, 16), BackgroundTransparency = 1,
+    Position = UDim2.new(1, -132, 0, 46), Size = UDim2.new(0, 120, 0, 16), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.accent,
     TextXAlignment = Enum.TextXAlignment.Right, Text = "OFF",
-  }, root)
+  }, pRec)
   local speedBtns = {}
   for i, opt in ipairs(CONFIG.SpeedOptions) do
     local x = ({ 12, 140, 268 })[i]
     local b = mk("TextButton", {
-      Position = UDim2.new(0, x, 0, 130), Size = UDim2.new(0, 120, 0, 28), BackgroundColor3 = THEME.panel2,
+      Position = UDim2.new(0, x, 0, 64), Size = UDim2.new(0, 120, 0, 28), BackgroundColor3 = THEME.panel2,
       BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.text, Text = opt,
-    }, root)
+    }, pRec)
     corner(b, 7)
     speedBtns[i] = b
     b.MouseButton1Click:Connect(function()
@@ -3927,47 +4028,21 @@ function Gui.build()
       task.spawn(Speed.setMode, opt)
     end)
   end
-  local webLabel = mk("TextLabel", {
-    Position = UDim2.new(0, 12, 0, 164), Size = UDim2.new(0, 140, 0, 14), BackgroundTransparency = 1,
-    Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.sub,
-    TextXAlignment = Enum.TextXAlignment.Left, Text = Lang.t("webhookTitle"),
-  }, root)
-  local webFrame = mk("Frame", {
-    Position = UDim2.new(0, 12, 0, 182), Size = UDim2.new(0, 300, 0, 26),
-    BackgroundColor3 = THEME.panel2, BorderSizePixel = 0, ClipsDescendants = true,
-  }, root)
-  corner(webFrame, 6)
-  local webBox = mk("TextBox", {
-    Position = UDim2.new(0, 8, 0, 0), Size = UDim2.new(1, -16, 1, 0), BackgroundTransparency = 1,
-    Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.text, PlaceholderColor3 = THEME.sub,
-    PlaceholderText = "https://discord.com/api/webhooks/...", Text = Webhook.getUrl(),
-    ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
-  }, webFrame)
-  local saveBtn = mk("TextButton", {
-    Position = UDim2.new(0, 320, 0, 182), Size = UDim2.new(0, 68, 0, 26), BackgroundColor3 = THEME.accent,
-    BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.accentText, Text = Lang.t("save"),
-  }, root)
-  corner(saveBtn, 6)
-  local claimLbl = mk("TextLabel", {
-    Position = UDim2.new(0, 12, 0, 212), Size = UDim2.new(0, 376, 0, 14), BackgroundTransparency = 1,
-    Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = THEME.sub,
-    TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "",
-  }, root)
   local macrosBtn = mk("TextButton", {
-    Position = UDim2.new(0, 12, 0, 232), Size = UDim2.new(0, 300, 0, 24), BackgroundColor3 = THEME.panel2,
+    Position = UDim2.new(0, 12, 0, 102), Size = UDim2.new(0, 300, 0, 24), BackgroundColor3 = THEME.panel2,
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.text,
     TextTruncate = Enum.TextTruncate.AtEnd, Text = Lang.t("macrosTitle") .. "   v",
-  }, root)
+  }, pRec)
   corner(macrosBtn, 6)
   local playBtn = mk("TextButton", {
-    Position = UDim2.new(0, 318, 0, 232), Size = UDim2.new(0, 70, 0, 24), BackgroundColor3 = THEME.accent,
+    Position = UDim2.new(0, 318, 0, 102), Size = UDim2.new(0, 70, 0, 24), BackgroundColor3 = THEME.accent,
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.accentText, Text = Lang.t("play"),
-  }, root)
+  }, pRec)
   corner(playBtn, 6)
   local macroDrop = mk("Frame", {
-    Name = "MacroDrop", Position = UDim2.new(0, 12, 0, 260), Size = UDim2.new(0, 376, 0, 0),
+    Name = "MacroDrop", Position = UDim2.new(0, 12, 0, 130), Size = UDim2.new(0, 376, 0, 0),
     BackgroundColor3 = THEME.panel2, BorderSizePixel = 0, Visible = false, ClipsDescendants = true,
-  }, root)
+  }, pRec)
   corner(macroDrop, 8)
   mk("UIStroke", { Color = THEME.border, Thickness = 1 }, macroDrop)
   local macroScroll = mk("ScrollingFrame", {
@@ -3978,11 +4053,59 @@ function Gui.build()
   }, macroDrop)
   macroScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
   mk("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, macroScroll)
+  -- ===== aba Miscellaneous =====
+  local tReplace = makeToggle(pMisc, 12, 10, 184, Lang.t("autoReplace"))
+  local tClaim   = makeToggle(pMisc, 204, 10, 184, Lang.t("autoClaim"))
+  local tFast    = makeToggle(pMisc, 12, 42, 184, Lang.t("fastMode"))
+  local tSnap    = makeToggle(pMisc, 204, 42, 184, Gui.tx("snapper"))
+  local claimLbl = mk("TextLabel", {
+    Position = UDim2.new(0, 12, 0, 74), Size = UDim2.new(0, 376, 0, 14), BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = THEME.sub,
+    TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "",
+  }, pMisc)
+  local webLabel = mk("TextLabel", {
+    Position = UDim2.new(0, 12, 0, 100), Size = UDim2.new(0, 140, 0, 14), BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.sub,
+    TextXAlignment = Enum.TextXAlignment.Left, Text = Lang.t("webhookTitle"),
+  }, pMisc)
+  local webFrame = mk("Frame", {
+    Position = UDim2.new(0, 12, 0, 118), Size = UDim2.new(0, 300, 0, 26),
+    BackgroundColor3 = THEME.panel2, BorderSizePixel = 0, ClipsDescendants = true,
+  }, pMisc)
+  corner(webFrame, 6)
+  local webBox = mk("TextBox", {
+    Position = UDim2.new(0, 8, 0, 0), Size = UDim2.new(1, -16, 1, 0), BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.text, PlaceholderColor3 = THEME.sub,
+    PlaceholderText = "https://discord.com/api/webhooks/...", Text = Webhook.getUrl(),
+    ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
+  }, webFrame)
+  local saveBtn = mk("TextButton", {
+    Position = UDim2.new(0, 320, 0, 118), Size = UDim2.new(0, 68, 0, 26), BackgroundColor3 = THEME.accent,
+    BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.accentText, Text = Lang.t("save"),
+  }, pMisc)
+  corner(saveBtn, 6)
+  -- ===== aba Credits =====
+  local credRows = {}
+  for i, c in ipairs(Gui.CREDITS) do
+    local y = 10 + (i - 1) * 44
+    mk("TextLabel", {
+      Position = UDim2.new(0, 12, 0, y), Size = UDim2.new(0, 376, 0, 20), BackgroundTransparency = 1,
+      Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = THEME.accent,
+      TextXAlignment = Enum.TextXAlignment.Left, Text = c[1],
+    }, pCred)
+    credRows[i] = mk("TextLabel", {
+      Position = UDim2.new(0, 12, 0, y + 20), Size = UDim2.new(0, 376, 0, 16), BackgroundTransparency = 1,
+      Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = THEME.sub,
+      TextXAlignment = Enum.TextXAlignment.Left, Text = Gui.tx(c[2]),
+    }, pCred)
+  end
+  -- ---------- rodapé (fica no fundo da janela, desce junto com a lista de macros) ----------
   local footer = mk("TextLabel", {
-    Position = UDim2.new(0, 12, 0, FOOTER_Y), Size = UDim2.new(0, 376, 0, 18), BackgroundTransparency = 1,
+    Position = UDim2.new(0, SIDE + 12, 0, FOOTER_Y), Size = UDim2.new(0, 376, 0, 18), BackgroundTransparency = 1,
     Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = THEME.sub,
     TextXAlignment = Enum.TextXAlignment.Center, Text = Lang.t("footer"),
   }, root)
+  -- ---------- botão "E" (restaurar) ----------
   local BTN = math.max(20, math.floor(CONFIG.EButtonSize))
   local function clampBtn(x, y)
     local vp = viewport()
@@ -4011,11 +4134,12 @@ function Gui.build()
   Gui.refs = {
     title = title, logBtn = logBtn, langBtn = langBtn, minBtn = minBtn, closeBtn = closeBtn,
     status = status, wave = waveLbl, recBtn = recBtn,
-    toggles = { replace = tReplace, fast = tFast, claim = tClaim },
+    toggles = { replace = tReplace, fast = tFast, claim = tClaim, snap = tSnap },
     claim = claimLbl,
     speedTitle = speedTitle, speedCur = speedCur, speedBtns = speedBtns,
     webLabel = webLabel, webBox = webBox, saveBtn = saveBtn,
     macrosBtn = macrosBtn, playBtn = playBtn, macroDrop = macroDrop, macroScroll = macroScroll, footer = footer,
+    pages = pages, tabBtns = tabBtns, descTitle = descTitle, descBody = descBody, credRows = credRows,
   }
   closeBtn.MouseButton1Click:Connect(function() pcall(unload, true) end)
   minBtn.MouseButton1Click:Connect(function() Gui.toggleMinimize() end)
@@ -4046,6 +4170,13 @@ function Gui.build()
     Claim.idleStatus()
     Gui.refresh(true)
   end)
+  tSnap.holder.MouseButton1Click:Connect(function()
+    CONFIG.Snapper = CONFIG.Snapper or {}
+    CONFIG.Snapper.Enabled = not CONFIG.Snapper.Enabled
+    Cfg.set("snapper", CONFIG.Snapper.Enabled and "on" or "off")
+    log("Tower Snapper " .. (CONFIG.Snapper.Enabled and "ligado" or "desligado"))
+    Gui.refresh(true)
+  end)
   saveBtn.MouseButton1Click:Connect(function()
     Webhook.setUrl(webBox.Text)
     Toast.show(Lang.t("webSaved"), 2)
@@ -4073,6 +4204,9 @@ function Gui.build()
     if inside(macroDrop) or inside(macrosBtn) then return end
     Gui.toggleMacros()
   end))
+  -- aba inicial: a última usada (padrão: Description)
+  local savedTab = tostring(Cfg.get("tab", "desc"))
+  Gui.setTab(pages[savedTab] and savedTab or "desc")
   Gui.placeSafely()
   Gui.refresh(true)
 end
@@ -4153,7 +4287,7 @@ function Gui.applyLayout(animate)
   if open then r.macroDrop.Visible = true end
   pcall(function()
     TweenService:Create(Gui.root, info, rootProps):Play()
-    TweenService:Create(r.footer, info, { Position = UDim2.new(0, 12, 0, FOOTER_Y + extra) }):Play()
+    TweenService:Create(r.footer, info, { Position = UDim2.new(0, Gui.SIDE_W + 12, 0, FOOTER_Y + extra) }):Play()
     TweenService:Create(r.macroDrop, info, { Size = UDim2.new(0, 376, 0, dh) }):Play()
   end)
   if not open then
@@ -4231,8 +4365,15 @@ function Gui.applyLang()
   r.toggles.replace.label.Text = Lang.t("autoReplace")
   r.toggles.fast.label.Text = Lang.t("fastMode")
   r.toggles.claim.label.Text = Lang.t("autoClaim")
+  r.toggles.snap.label.Text = Gui.tx("snapper")
   for i, opt in ipairs(CONFIG.SpeedOptions) do
     if r.speedBtns[i] then r.speedBtns[i].Text = opt end
+  end
+  for k, b in pairs(r.tabBtns) do b.Text = Gui.tx("tab_" .. k) end
+  r.descTitle.Text = Gui.tx("descTitle")
+  r.descBody.Text = Gui.tx("descBody")
+  for i, c in ipairs(Gui.CREDITS) do
+    if r.credRows[i] then r.credRows[i].Text = Gui.tx(c[2]) end
   end
   Gui.refresh(true)
 end
@@ -4255,6 +4396,7 @@ function Gui.refresh(force)
   setToggleUI(r.toggles.replace, AutoReplace.enabled)
   setToggleUI(r.toggles.fast, Fast.enabled)
   setToggleUI(r.toggles.claim, Claim.enabled)
+  setToggleUI(r.toggles.snap, (CONFIG.Snapper and CONFIG.Snapper.Enabled) == true)
   r.claim.Text = Claim.statusText()
   for i, opt in ipairs(CONFIG.SpeedOptions) do
     local b = r.speedBtns[i]
@@ -4345,6 +4487,10 @@ local function init()
   AutoReplace.enabled = (Cfg.get("autoreplace", "on") == "on")
   Claim.enabled = (Cfg.get("autoclaim", "on") == "on")
   Claim.idleStatus()
+  -- Tower Snapper: o botão da aba Miscellaneous fica salvo (sem valor salvo vale o CONFIG)
+  CONFIG.Snapper = CONFIG.Snapper or {}
+  local sv = tostring(Cfg.get("snapper", ""))
+  if sv == "on" then CONFIG.Snapper.Enabled = true elseif sv == "off" then CONFIG.Snapper.Enabled = false end
   Speed.mode = Speed.sanitize(Cfg.get("speed", "OFF"))
   -- estado lembrado do AutoSkip (o script não liga/desliga por conta própria)
   local as = tostring(Cfg.get("autoskip", ""))
