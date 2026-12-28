@@ -3804,7 +3804,7 @@ function Gui.descList()
 end
 -- créditos (nome, chave do cargo em Gui.TX)
 Gui.CREDITS = {
-  { "nxsdeltanasia", "roleOwner" },
+  { "deltanasia", "roleOwner" },
   { "Claude", "roleMain" },
   { "RAXS0", "roleContrib" },
 }
@@ -3845,14 +3845,15 @@ local function setToggleUI(t, on)
   }):Play()
   if t.label then t.label.TextColor3 = on and THEME.text or THEME.sub end
 end
-local function makeToggle(parent, x, y, w, text)
+local function makeToggle(parent, x, y, w, text, h)
+  h = h or 34
   local holder = mk("TextButton", {
-    Position = UDim2.new(0, x, 0, y), Size = UDim2.new(0, w, 0, 34),
+    Position = UDim2.new(0, x, 0, y), Size = UDim2.new(0, w, 0, h),
     BackgroundColor3 = THEME.panel2, BorderSizePixel = 0, AutoButtonColor = false, Text = "",
   }, parent)
   corner(holder, 8)
   mk("UIStroke", { Color = THEME.border, Thickness = 1 }, holder)
-  local pill = mk("Frame", { Position = UDim2.new(0, 10, 0, 6), Size = UDim2.new(0, 40, 0, 22), BackgroundColor3 = THEME.off, BorderSizePixel = 0 }, holder)
+  local pill = mk("Frame", { Position = UDim2.new(0, 10, 0, math.floor((h - 22) / 2)), Size = UDim2.new(0, 40, 0, 22), BackgroundColor3 = THEME.off, BorderSizePixel = 0 }, holder)
   corner(pill, 11)
   local knob = mk("Frame", { Position = UDim2.new(0, 2, 0, 2), Size = UDim2.new(0, 18, 0, 18), BackgroundColor3 = THEME.sub, BorderSizePixel = 0 }, pill)
   corner(knob, 9)
@@ -3949,14 +3950,6 @@ function Gui.build()
   })
   mountGui(sg)
   Gui.screen = sg
-  -- sombra (fica ATRÁS da janela; acompanha posição e tamanho dela)
-  local shadow = mk("ImageLabel", {
-    Name = "Shadow", BackgroundTransparency = 1, Image = "rbxassetid://1316045217",
-    ImageColor3 = Color3.new(0, 0, 0), ImageTransparency = 0.45,
-    ScaleType = Enum.ScaleType.Slice, SliceCenter = Rect.new(10, 10, 118, 118),
-    Position = UDim2.new(0, -6, 0, 56), Size = UDim2.new(0, CONFIG.GuiW + 36, 0, CONFIG.GuiH + 36),
-    ZIndex = 0, Visible = false,
-  }, sg)
   local root = mk("Frame", {
     Name = "Root", Position = UDim2.new(0, 12, 0, 70), Size = UDim2.new(0, CONFIG.GuiW, 0, CONFIG.GuiH),
     BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Visible = false, ZIndex = 1,
@@ -3968,16 +3961,6 @@ function Gui.build()
     Color = ColorSequence.new(Color3.fromRGB(20, 22, 26), Color3.fromRGB(3, 3, 5)), Rotation = 90,
   }, root)
   mk("UIStroke", { Color = THEME.accent, Thickness = 1, Transparency = 0.72 }, root)
-  local function syncShadow()
-    if not (root and root.Parent and shadow and shadow.Parent) then return end
-    local p, s = root.AbsolutePosition, root.AbsoluteSize
-    shadow.Position = UDim2.new(0, p.X - 18, 0, p.Y - 12)
-    shadow.Size = UDim2.new(0, s.X + 36, 0, s.Y + 36)
-    shadow.Visible = root.Visible
-  end
-  track(root:GetPropertyChangedSignal("AbsolutePosition"):Connect(syncShadow))
-  track(root:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncShadow))
-  track(root:GetPropertyChangedSignal("Visible"):Connect(syncShadow))
   -- ---------- cabeçalho ----------
   local header = mk("Frame", { Name = "Header", Size = UDim2.new(1, 0, 0, HH), BackgroundColor3 = THEME.panel2, BorderSizePixel = 0 }, root)
   corner(header, 12)
@@ -4048,7 +4031,8 @@ function Gui.build()
     return pg
   end
   local pDesc, pRec, pMisc, pCred = mkPage("desc"), mkPage("rec"), mkPage("misc"), mkPage("cred")
-  -- (as posições abaixo são dentro da página: 0 = logo abaixo do cabeçalho; largura útil 14..394)
+  -- (as posições abaixo são dentro da página: 0 = logo abaixo do cabeçalho; largura útil 14..394;
+  --  altura útil das abas: de 0 até ~299, onde começa o rodapé)
   -- ===== aba Description (lista rolável: um card por função) =====
   local descScroll = mk("ScrollingFrame", {
     Name = "DescScroll", Position = UDim2.new(0, 14, 0, 10), Size = UDim2.new(0, PAGE - 28, 0, FOOTER_Y - HH - 18),
@@ -4177,23 +4161,23 @@ function Gui.build()
   }, macroDrop)
   macroScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
   mk("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, macroScroll)
-  -- ===== aba Miscellaneous =====
-  local tReplace = makeToggle(pMisc, 14, 14, 183, Lang.t("autoReplace"))
-  local tClaim   = makeToggle(pMisc, 211, 14, 183, Lang.t("autoClaim"))
-  local tFast    = makeToggle(pMisc, 14, 58, 183, Lang.t("fastMode"))
-  local tSnap    = makeToggle(pMisc, 211, 58, 183, Gui.tx("snapper"))
+  -- ===== aba Miscellaneous (preenche a altura da aba: botões de 44 px, espaçamento maior) =====
+  local tReplace = makeToggle(pMisc, 14, 14, 183, Lang.t("autoReplace"), 44)
+  local tClaim   = makeToggle(pMisc, 211, 14, 183, Lang.t("autoClaim"), 44)
+  local tFast    = makeToggle(pMisc, 14, 66, 183, Lang.t("fastMode"), 44)
+  local tSnap    = makeToggle(pMisc, 211, 66, 183, Gui.tx("snapper"), 44)
   local claimLbl = mk("TextLabel", {
-    Position = UDim2.new(0, 16, 0, 104), Size = UDim2.new(0, 376, 0, 16), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 16, 0, 124), Size = UDim2.new(0, 376, 0, 18), BackgroundTransparency = 1,
     Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.sub,
     TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "",
   }, pMisc)
   local webLabel = mk("TextLabel", {
-    Position = UDim2.new(0, 14, 0, 140), Size = UDim2.new(0, 200, 0, 16), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 14, 0, 160), Size = UDim2.new(0, 200, 0, 16), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.accent,
     TextXAlignment = Enum.TextXAlignment.Left, Text = Lang.t("webhookTitle"),
   }, pMisc)
   local webFrame = mk("Frame", {
-    Position = UDim2.new(0, 14, 0, 162), Size = UDim2.new(0, 296, 0, 34),
+    Position = UDim2.new(0, 14, 0, 184), Size = UDim2.new(0, 296, 0, 40),
     BackgroundColor3 = THEME.panel2, BorderSizePixel = 0, ClipsDescendants = true,
   }, pMisc)
   corner(webFrame, 8)
@@ -4205,35 +4189,35 @@ function Gui.build()
     ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
   }, webFrame)
   local saveBtn = mk("TextButton", {
-    Position = UDim2.new(0, 318, 0, 162), Size = UDim2.new(0, 76, 0, 34), BackgroundColor3 = THEME.accent,
+    Position = UDim2.new(0, 318, 0, 184), Size = UDim2.new(0, 76, 0, 40), BackgroundColor3 = THEME.accent,
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.accentText, Text = Lang.t("save"),
   }, pMisc)
   corner(saveBtn, 8)
   Gui.addFx(saveBtn, 8)
   local webHelp = mk("TextLabel", {
-    Position = UDim2.new(0, 16, 0, 204), Size = UDim2.new(0, 376, 0, 30), BackgroundTransparency = 1,
-    Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = THEME.sub, TextWrapped = true,
+    Position = UDim2.new(0, 16, 0, 238), Size = UDim2.new(0, 376, 0, 36), BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.sub, TextWrapped = true,
     TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
     Text = Gui.tx("webHelp"),
   }, pMisc)
-  -- ===== aba Credits =====
+  -- ===== aba Credits (cards maiores para preencher a aba) =====
   local credRows = {}
   for i, c in ipairs(Gui.CREDITS) do
-    local y = 14 + (i - 1) * 68
+    local y = 14 + (i - 1) * 90
     local card = mk("Frame", {
-      Position = UDim2.new(0, 14, 0, y), Size = UDim2.new(0, 380, 0, 58),
+      Position = UDim2.new(0, 14, 0, y), Size = UDim2.new(0, 380, 0, 78),
       BackgroundColor3 = THEME.panel2, BorderSizePixel = 0,
     }, pCred)
     corner(card, 9)
     mk("UIStroke", { Color = THEME.border, Thickness = 1 }, card)
     mk("TextLabel", {
-      Position = UDim2.new(0, 14, 0, 8), Size = UDim2.new(0, 350, 0, 24), BackgroundTransparency = 1,
-      Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = THEME.accent,
+      Position = UDim2.new(0, 16, 0, 14), Size = UDim2.new(0, 348, 0, 28), BackgroundTransparency = 1,
+      Font = Enum.Font.GothamBold, TextSize = 18, TextColor3 = THEME.accent,
       TextXAlignment = Enum.TextXAlignment.Left, Text = c[1],
     }, card)
     credRows[i] = mk("TextLabel", {
-      Position = UDim2.new(0, 14, 0, 33), Size = UDim2.new(0, 350, 0, 16), BackgroundTransparency = 1,
-      Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = THEME.sub,
+      Position = UDim2.new(0, 16, 0, 46), Size = UDim2.new(0, 348, 0, 18), BackgroundTransparency = 1,
+      Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = THEME.sub,
       TextXAlignment = Enum.TextXAlignment.Left, Text = Gui.tx(c[2]),
     }, card)
   end
@@ -4348,7 +4332,6 @@ function Gui.build()
   Gui.setTab(pages[savedTab] and savedTab or "desc")
   Gui.placeSafely()
   Gui.refresh(true)
-  syncShadow()
 end
 function Gui.placeSafely()
   if not Gui.root or Gui.userMoved then return end
