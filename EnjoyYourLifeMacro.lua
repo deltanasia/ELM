@@ -3741,7 +3741,7 @@ local FOOTER_Y = 340
 -- tamanhos: barra lateral + área da aba. Janela alta (540 x 368), não achatada.
 Gui.SIDE_W, Gui.PAGE_W = 132, 408
 Gui.HEADER_H = 40          -- altura do cabeçalho
-Gui.DROP_Y = 176           -- onde a lista de macros começa dentro da aba Record & Replay
+Gui.DROP_Y = 188           -- onde a lista de macros começa dentro da aba Record & Replay
 Gui.TAB_ON = Color3.fromRGB(12, 44, 32) -- fundo da aba ativa (verde escuro)
 CONFIG.GuiW, CONFIG.GuiH = Gui.SIDE_W + Gui.PAGE_W, FOOTER_Y + 28
 -- ordem das abas
@@ -4071,30 +4071,30 @@ function Gui.build()
     local t, b = descCard(i, d[1], d[2], 12)
     descCards[i] = { t = t, b = b }
   end
-  -- ===== aba Record & Replay =====
+  -- ===== aba Record & Replay (distribuída na altura toda da aba: 0 .. ~292) =====
   local status = mk("TextLabel", {
-    Position = UDim2.new(0, 14, 0, 12), Size = UDim2.new(0, 120, 0, 34), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 14, 0, 12), Size = UDim2.new(0, 120, 0, 38), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.sub,
     TextXAlignment = Enum.TextXAlignment.Left, Text = "● " .. Lang.t("statusIdle"),
   }, pRec)
   local waveLbl = mk("TextLabel", {
-    Position = UDim2.new(0, 138, 0, 12), Size = UDim2.new(0, 110, 0, 34), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 138, 0, 12), Size = UDim2.new(0, 110, 0, 38), BackgroundTransparency = 1,
     Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = THEME.text,
     TextXAlignment = Enum.TextXAlignment.Left, Text = Lang.t("wave") .. ": N/A",
   }, pRec)
   local recBtn = mk("TextButton", {
-    Position = UDim2.new(0, 254, 0, 10), Size = UDim2.new(0, 140, 0, 36), BackgroundColor3 = THEME.accent,
+    Position = UDim2.new(0, 254, 0, 12), Size = UDim2.new(0, 140, 0, 38), BackgroundColor3 = THEME.accent,
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = THEME.accentText, Text = Lang.t("rec"),
   }, pRec)
   corner(recBtn, 9)
   Gui.addFx(recBtn, 9)
   local speedTitle = mk("TextLabel", {
-    Position = UDim2.new(0, 14, 0, 60), Size = UDim2.new(0, 140, 0, 16), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 14, 0, 64), Size = UDim2.new(0, 140, 0, 16), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.sub,
     TextXAlignment = Enum.TextXAlignment.Left, Text = Lang.t("speedTitle"),
   }, pRec)
   local speedCur = mk("TextLabel", {
-    Position = UDim2.new(0, 274, 0, 60), Size = UDim2.new(0, 120, 0, 16), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 274, 0, 64), Size = UDim2.new(0, 120, 0, 16), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.accent,
     TextXAlignment = Enum.TextXAlignment.Right, Text = "OFF",
   }, pRec)
@@ -4102,7 +4102,7 @@ function Gui.build()
   for i, opt in ipairs(CONFIG.SpeedOptions) do
     local x = ({ 14, 144, 274 })[i]
     local b = mk("TextButton", {
-      Position = UDim2.new(0, x, 0, 80), Size = UDim2.new(0, 120, 0, 36), BackgroundColor3 = THEME.panel2,
+      Position = UDim2.new(0, x, 0, 84), Size = UDim2.new(0, 120, 0, 38), BackgroundColor3 = THEME.panel2,
       BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.text, Text = opt,
     }, pRec)
     corner(b, 9)
@@ -4116,7 +4116,7 @@ function Gui.build()
     end)
   end
   local macrosBtn = mk("TextButton", {
-    Position = UDim2.new(0, 14, 0, 130), Size = UDim2.new(0, 296, 0, 34), BackgroundColor3 = THEME.panel2,
+    Position = UDim2.new(0, 14, 0, 138), Size = UDim2.new(0, 296, 0, 36), BackgroundColor3 = THEME.panel2,
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.text,
     TextTruncate = Enum.TextTruncate.AtEnd, Text = Lang.t("macrosTitle") .. "   v",
   }, pRec)
@@ -4124,26 +4124,26 @@ function Gui.build()
   mk("UIStroke", { Color = THEME.border, Thickness = 1 }, macrosBtn)
   Gui.addFx(macrosBtn, 9)
   local playBtn = mk("TextButton", {
-    Position = UDim2.new(0, 318, 0, 130), Size = UDim2.new(0, 76, 0, 34), BackgroundColor3 = THEME.accent,
+    Position = UDim2.new(0, 318, 0, 138), Size = UDim2.new(0, 76, 0, 36), BackgroundColor3 = THEME.accent,
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.accentText, Text = Lang.t("play"),
   }, pRec)
   corner(playBtn, 9)
   Gui.addFx(playBtn, 9)
-  -- cartão "como usar" (fica atrás da lista de macros quando ela abre)
+  -- cartão "como usar" (fica atrás da lista de macros quando ela abre): altura = texto + margens iguais
   local helpCard = mk("Frame", {
-    Position = UDim2.new(0, 14, 0, Gui.DROP_Y), Size = UDim2.new(0, 380, 0, 116),
+    Position = UDim2.new(0, 14, 0, Gui.DROP_Y), Size = UDim2.new(0, 380, 0, 104),
     BackgroundColor3 = THEME.panel2, BorderSizePixel = 0,
   }, pRec)
   corner(helpCard, 9)
   mk("UIStroke", { Color = THEME.border, Thickness = 1 }, helpCard)
   local recHelpTitle = mk("TextLabel", {
-    Position = UDim2.new(0, 12, 0, 8), Size = UDim2.new(0, 356, 0, 16), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 12, 0, 10), Size = UDim2.new(0, 356, 0, 16), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.accent,
     TextXAlignment = Enum.TextXAlignment.Left, Text = Gui.tx("recHelpTitle"),
   }, helpCard)
   local recHelpBody = mk("TextLabel", {
-    Position = UDim2.new(0, 12, 0, 28), Size = UDim2.new(0, 356, 0, 80), BackgroundTransparency = 1,
-    Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.sub, TextWrapped = true,
+    Position = UDim2.new(0, 12, 0, 32), Size = UDim2.new(0, 356, 0, 64), BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.sub, TextWrapped = true, LineHeight = 1.35,
     TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
     Text = Gui.tx("recHelpBody"),
   }, helpCard)
@@ -4161,23 +4161,23 @@ function Gui.build()
   }, macroDrop)
   macroScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
   mk("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, macroScroll)
-  -- ===== aba Miscellaneous (preenche a altura da aba: botões de 44 px, espaçamento maior) =====
-  local tReplace = makeToggle(pMisc, 14, 14, 183, Lang.t("autoReplace"), 44)
-  local tClaim   = makeToggle(pMisc, 211, 14, 183, Lang.t("autoClaim"), 44)
-  local tFast    = makeToggle(pMisc, 14, 66, 183, Lang.t("fastMode"), 44)
-  local tSnap    = makeToggle(pMisc, 211, 66, 183, Gui.tx("snapper"), 44)
+  -- ===== aba Miscellaneous (preenche a altura da aba: toggles de 48 px, espaçamento maior) =====
+  local tReplace = makeToggle(pMisc, 14, 14, 183, Lang.t("autoReplace"), 48)
+  local tClaim   = makeToggle(pMisc, 211, 14, 183, Lang.t("autoClaim"), 48)
+  local tFast    = makeToggle(pMisc, 14, 70, 183, Lang.t("fastMode"), 48)
+  local tSnap    = makeToggle(pMisc, 211, 70, 183, Gui.tx("snapper"), 48)
   local claimLbl = mk("TextLabel", {
-    Position = UDim2.new(0, 16, 0, 124), Size = UDim2.new(0, 376, 0, 18), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 16, 0, 132), Size = UDim2.new(0, 376, 0, 18), BackgroundTransparency = 1,
     Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.sub,
     TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "",
   }, pMisc)
   local webLabel = mk("TextLabel", {
-    Position = UDim2.new(0, 14, 0, 160), Size = UDim2.new(0, 200, 0, 16), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 14, 0, 170), Size = UDim2.new(0, 200, 0, 16), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.accent,
     TextXAlignment = Enum.TextXAlignment.Left, Text = Lang.t("webhookTitle"),
   }, pMisc)
   local webFrame = mk("Frame", {
-    Position = UDim2.new(0, 14, 0, 184), Size = UDim2.new(0, 296, 0, 40),
+    Position = UDim2.new(0, 14, 0, 194), Size = UDim2.new(0, 296, 0, 44),
     BackgroundColor3 = THEME.panel2, BorderSizePixel = 0, ClipsDescendants = true,
   }, pMisc)
   corner(webFrame, 8)
@@ -4189,34 +4189,34 @@ function Gui.build()
     ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
   }, webFrame)
   local saveBtn = mk("TextButton", {
-    Position = UDim2.new(0, 318, 0, 184), Size = UDim2.new(0, 76, 0, 40), BackgroundColor3 = THEME.accent,
+    Position = UDim2.new(0, 318, 0, 194), Size = UDim2.new(0, 76, 0, 44), BackgroundColor3 = THEME.accent,
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.accentText, Text = Lang.t("save"),
   }, pMisc)
   corner(saveBtn, 8)
   Gui.addFx(saveBtn, 8)
   local webHelp = mk("TextLabel", {
-    Position = UDim2.new(0, 16, 0, 238), Size = UDim2.new(0, 376, 0, 36), BackgroundTransparency = 1,
+    Position = UDim2.new(0, 16, 0, 252), Size = UDim2.new(0, 376, 0, 34), BackgroundTransparency = 1,
     Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.sub, TextWrapped = true,
     TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
     Text = Gui.tx("webHelp"),
   }, pMisc)
-  -- ===== aba Credits (cards maiores para preencher a aba) =====
+  -- ===== aba Credits (3 cards de 84 px, espaço de 12 px: ocupam até ~290) =====
   local credRows = {}
   for i, c in ipairs(Gui.CREDITS) do
-    local y = 14 + (i - 1) * 90
+    local y = 14 + (i - 1) * 96
     local card = mk("Frame", {
-      Position = UDim2.new(0, 14, 0, y), Size = UDim2.new(0, 380, 0, 78),
+      Position = UDim2.new(0, 14, 0, y), Size = UDim2.new(0, 380, 0, 84),
       BackgroundColor3 = THEME.panel2, BorderSizePixel = 0,
     }, pCred)
     corner(card, 9)
     mk("UIStroke", { Color = THEME.border, Thickness = 1 }, card)
     mk("TextLabel", {
-      Position = UDim2.new(0, 16, 0, 14), Size = UDim2.new(0, 348, 0, 28), BackgroundTransparency = 1,
+      Position = UDim2.new(0, 16, 0, 16), Size = UDim2.new(0, 348, 0, 28), BackgroundTransparency = 1,
       Font = Enum.Font.GothamBold, TextSize = 18, TextColor3 = THEME.accent,
       TextXAlignment = Enum.TextXAlignment.Left, Text = c[1],
     }, card)
     credRows[i] = mk("TextLabel", {
-      Position = UDim2.new(0, 16, 0, 46), Size = UDim2.new(0, 348, 0, 18), BackgroundTransparency = 1,
+      Position = UDim2.new(0, 16, 0, 50), Size = UDim2.new(0, 348, 0, 18), BackgroundTransparency = 1,
       Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = THEME.sub,
       TextXAlignment = Enum.TextXAlignment.Left, Text = Gui.tx(c[2]),
     }, card)
@@ -4696,4 +4696,4 @@ local function init()
   Toast.show(Lang.t("loaded"), 4.5, true)
 end
 init()
--- >>> FIM DA PARTE 2/2
+-- >>> FIM DA PARTE 2/2 <<<
