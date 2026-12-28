@@ -2148,14 +2148,17 @@ function Recorder.nearest(pos)
   end
   return bestD, bestN
 end
--- Snapper: ajusta a posição clicada para respeitar o espaçamento mínimo.
--- Se o empurrão passar de MaxShift ou não resolver, bloqueia a colocação.
-function Recorder.snap(pos)
+-- valores do Snapper: espaçamento mínimo, distância-alvo e deslocamento máximo
+function Recorder.snapCfg()
   local SNP = CONFIG.Snapper or {}
   local minSp = tonumber(CONFIG.Offsets.MinSpacing) or 3.06
   local extra = tonumber(SNP.Extra) or 0.01
-  local targetD = minSp + extra
-  local maxShift = tonumber(SNP.MaxShift) or 1.5
+  return minSp, minSp + extra, tonumber(SNP.MaxShift) or 1.5
+end
+-- calcula (sem logar nada) a posição corrigida para respeitar o espaçamento mínimo.
+-- devolve: estado ("free" | "moved" | "blocked"), posição nova, distância à vizinha, nº da vizinha, deslocamento
+function Recorder.solve(pos)
+  local minSp, targetD, maxShift = Recorder.snapCfg()
   local origX, origZ = pos.X, pos.Z
   local curX, curZ = origX, origZ
   local nearestD, nearestN
@@ -2169,7 +2172,7 @@ function Recorder.snap(pos)
     end
   end
   if not nearestN or not nearestD or nearestD >= targetD then
-    return false, pos
+    return "free", pos, nearestD, nearestN, 0
   end
   -- relaxamento iterativo em relação às vizinhas
   for pass = 1, 8 do
@@ -2209,15 +2212,114 @@ function Recorder.snap(pos)
     end
   end
   if totalShift > maxShift or stillTooClose then
+    return "blocked", nil, nearestD, nearestN, totalShift
+  end
+  return "moved", Vector3.new(curX, pos.Y, curZ), nearestD, nearestN, totalShift
+end
+-- Snapper (camada do clique): ajusta a posição enviada ao servidor para respeitar o espaçamento mínimo.
+-- Se o empurrão passar de MaxShift ou não resolver, bloqueia a colocação.
+function Recorder.snap(pos)
+  local _, targetD, maxShift = Recorder.snapCfg()
+  local st, newPos, nearestD, nearestN, totalShift = Recorder.solve(pos)
+  if st == "free" then
+    return false, pos
+  end
+  if st == "blocked" then
     log(string.format("Snapper: torre muito perto da torre %s (distância %.3f < %.3f, deslocamento %.3f > máx %.3f) — colocação BLOQUEADA",
       tostring(nearestN), nearestD, targetD, totalShift, maxShift))
     Toast.show(string.format(Lang.t("snapBlocked"), tonumber(nearestN) or 0), 4)
     return true, nil
   end
-  local newPos = Vector3.new(curX, pos.Y, curZ)
   log(string.format("Snapper: posição ajustada em %.3f studs (afastada da torre %s de %.3f para %.3f)",
     totalShift, tostring(nearestN), nearestD, targetD))
   return false, newPos
+end
+-- ------------------------------------------------------------
+--  Snapper de PREVIEW: enquanto você move o preview da torre, empurra o cursor
+--  (mousemoverel) para o preview não entrar no espaçamento mínimo de outra torre.
+--  O preview é lido de Workspace.Game.RaycastIgnore.<Torre>.Ring (visto na sua sonda).
+-- ------------------------------------------------------------
+function Recorder.newPull()
+  return { stall = 0, pausedUntil = 0, last = 0, lastShift = nil, lastLog = 0, seen = false, warned = false }
+end
+Recorder.pullState = Recorder.newPull()
+-- posição (mundo) e nome do preview de colocação; nil se não houver
+function Recorder.findPreview()
+  local g = workspace:FindFirstChild("Game")
+  local ri = g and g:FindFirstChild("RaycastIgnore")
+  if not ri then return nil end
+  for _, ch in ipairs(ri:GetChildren()) do
+    if ch.Name ~= "RangeCircleParts" then
+      local ring = ch:FindFirstChild("Ring")
+      if ring then
+        local p
+        if ring:IsA("BasePart") then
+          p = ring.Position
+        else
+          local holder = ring:IsA("Model") and ring or ch
+          local ok, cf = pcall(function() return holder:GetPivot() end)
+          if ok and cf then p = cf.Position end
+        end
+        if p then return p, ch.Name end
+      end
+    end
+  end
+  return nil
+end
+function Recorder.pullStep()
+  local P = Recorder.pullState
+  if not Recorder.active then return end
+  local SNP = CONFIG.Snapper
+  if not (SNP and SNP.Enabled and SNP.Pull ~= false) then return end
+  if (tonumber(CONFIG.Offsets.MinSpacing) or 0) <= 0 then return end
+  if not mousemoverel then return end
+  local now = os.clock()
+  if now < P.pausedUntil or now - P.last < 0.05 then return end
+  P.last = now
+  local pos, pname = Recorder.findPreview()
+  if not pos then P.stall, P.lastShift = 0, nil; return end
+  P.seen = true
+  -- não mexe no mouse quando o jogador está fazendo outra coisa
+  if UIS.MouseBehavior ~= Enum.MouseBehavior.Default then return end
+  if UIS:GetFocusedTextBox() then return end
+  if UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) or UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
+  local st, np, nd, nn, shift = Recorder.solve(pos)
+  if st ~= "moved" then P.stall, P.lastShift = 0, nil; return end
+  local cam = workspace.CurrentCamera
+  if not cam then return end
+  local a, aOn = cam:WorldToViewportPoint(pos)
+  local b = cam:WorldToViewportPoint(Vector3.new(np.X, pos.Y, np.Z))
+  if not aOn or a.Z <= 0 then return end
+  local dx, dy = b.X - a.X, b.Y - a.Y
+  local len = math.sqrt(dx * dx + dy * dy)
+  if len < 1 then return end -- menos de 1 pixel: quem corrige é a camada do clique
+  -- o empurrão anterior não adiantou? (preview parado ou jogador empurrando de volta)
+  if P.lastShift and shift >= P.lastShift - 0.002 then
+    P.stall += 1
+    if P.stall >= 14 then
+      P.stall, P.lastShift = 0, nil
+      P.pausedUntil = now + 1.5
+      log(string.format("Snapper (mouse): o preview (%s) não reagiu ao movimento do cursor — pausado por 1.5s", tostring(pname)))
+      return
+    end
+  else
+    P.stall = 0
+  end
+  P.lastShift = shift
+  local k = 0.8
+  if len * k > 40 then k = 40 / len end
+  local mx, my = dx * k, dy * k
+  mx = mx >= 0 and math.floor(mx + 0.5) or -math.floor(-mx + 0.5)
+  my = my >= 0 and math.floor(my + 0.5) or -math.floor(-my + 0.5)
+  if mx == 0 and my == 0 then
+    if math.abs(dx) >= math.abs(dy) then mx = dx >= 0 and 1 or -1 else my = dy >= 0 and 1 or -1 end
+  end
+  pcall(mousemoverel, mx, my)
+  if now - P.lastLog > 2 then
+    P.lastLog = now
+    log(string.format("Snapper (mouse): preview a %.3f da torre %s — puxando o cursor %d,%d px (faltam %.3f studs)",
+      nd or 0, tostring(nn), mx, my, shift))
+  end
 end
 Recorder.handlers.PlaceTower = function(_, name, pos, rot)
   if type(name) ~= "string" or typeof(pos) ~= "Vector3" then return end
@@ -2317,21 +2419,39 @@ Recorder.handlers.TowerUpgradeRequest = function(id, path, qty)
 end
 Recorder.handlers.SellTower = function(id)
   local n = Reg.byId[id]
-  if not n then Recorder.unknown += 1; return end
+  if not n then
+    Recorder.unknown += 1
+    log("venda ignorada: torre desconhecida (id=" .. tostring(id) .. ") — não foi colocada durante a gravação")
+    return
+  end
   Recorder.add("SELL", string.format("%d,%s", n, fmtMult()))
   local tw = Reg.byNum[n]
-  if tw then tw.sold = true end
+  if tw then
+    tw.sold = true
+    log(string.format("VENDA gravada: torre %d (%s) | %s", n, tostring(tw.name), lvText(tw)))
+  else
+    log("VENDA gravada: torre " .. n)
+  end
 end
 Recorder.handlers.ChangeQueryType = function(id, idx)
   local n = Reg.byId[id]
-  if not n then Recorder.unknown += 1; return end
+  if not n then
+    Recorder.unknown += 1
+    log("alvo ignorado: torre desconhecida (id=" .. tostring(id) .. ")")
+    return
+  end
   Recorder.add("TARGET", string.format("%d,%d,%s", n, tonumber(idx) or 0, fmtMult()))
   local tw = Reg.byNum[n]
   if tw then tw.target = tonumber(idx) or 0 end
+  log(string.format("alvo gravado: torre %d -> %d", n, tonumber(idx) or 0))
 end
 Recorder.handlers.TowerUseAbilityRequest = function(id, idx, ...)
   local n = Reg.byId[id]
-  if not n then Recorder.unknown += 1; return end
+  if not n then
+    Recorder.unknown += 1
+    log("habilidade ignorada: torre desconhecida (id=" .. tostring(id) .. ")")
+    return
+  end
   local extra = table.pack(...)
   local last = 0
   for i = 1, extra.n do
@@ -2395,7 +2515,7 @@ function Recorder.spy(remote, ...)
   local h = Recorder.handlers[name]
   if h then h(...) end
 end
--- Interceptador pré-envio do __namecall para o Snapper
+-- Interceptador pré-envio do __namecall para o Snapper (camada do clique)
 function Recorder.preNamecall(remote, method, ...)
   if not Recorder.active then return false end
   local name = remote and remote.Name
@@ -2403,6 +2523,12 @@ function Recorder.preNamecall(remote, method, ...)
     local SNP = CONFIG.Snapper
     local minSp = tonumber(CONFIG.Offsets.MinSpacing) or 0
     if SNP and SNP.Enabled and minSp > 0 then
+      -- diagnóstico: o preview de colocação nunca foi visto durante esta gravação
+      local P = Recorder.pullState
+      if SNP.Pull ~= false and P and not P.seen and not P.warned then
+        P.warned = true
+        log("Snapper: preview de colocação não encontrado em Workspace.Game.RaycastIgnore — o cursor não será puxado (só a correção do clique funciona)")
+      end
       local stamp, tname, pos, rot = ...
       if type(tname) == "string" and typeof(pos) == "Vector3" then
         local blocked, newPos = Recorder.snap(pos)
@@ -2504,6 +2630,7 @@ function Recorder.start()
   Reg.reset()
   Recorder.events, Recorder.upQ, Recorder.unknown = {}, {}, 0
   Recorder.lastPlace = nil
+  Recorder.pullState = Recorder.newPull()
   Recorder.skipOn, Recorder.skipWaves = (AutoSkip.last == true), {}
   Recorder.initSkip = AutoSkip.last -- estado lembrado (o script NÃO mexe no AutoSkip na gravação)
   Wave.sync() -- se o primeiro sinal de wave foi perdido, corrige pela GUI
@@ -2638,6 +2765,15 @@ function Recorder.stop()
   end
   log(string.format("gravação encerrada: %d torre(s) no macro | %d recusada(s) pelo servidor | %d sem ID descartada(s)",
     nextNew - 1, refused, noId))
+  -- resumo por tipo de evento (mostra, por exemplo, quantas vendas foram gravadas)
+  do
+    local cnt, parts = {}, {}
+    for _, ev in ipairs(events) do cnt[ev.type] = (cnt[ev.type] or 0) + 1 end
+    for _, k in ipairs({ "PLACE", "UPGRADE", "SELL", "TARGET", "ABILITY", "AUTOSKIP", "SKIP" }) do
+      if cnt[k] then parts[#parts + 1] = k .. " " .. cnt[k] end
+    end
+    log("eventos no macro: " .. (#parts > 0 and table.concat(parts, " | ") or "nenhum"))
+  end
   if renamed then log("numeração ajustada (torres recusadas saíram do macro): " .. table.concat(mapTxt, ", ")) end
   if lost > 0 then log(lost .. " evento(s) de torres descartadas foram removidos do macro") end
   if rmUp > 0 then log(rmUp .. " upgrade(s) recusado(s) removido(s) do macro") end
@@ -3743,6 +3879,11 @@ Gui.SIDE_W, Gui.PAGE_W = 132, 408
 Gui.HEADER_H = 40          -- altura do cabeçalho
 Gui.DROP_Y = 188           -- onde a lista de macros começa dentro da aba Record & Replay
 Gui.TAB_ON = Color3.fromRGB(12, 44, 32) -- fundo da aba ativa (verde escuro)
+-- ícone do botão "E" (minimizado): decal do EYL. ZOOM = quanto a imagem é maior que o botão;
+-- CY = altura (0..1) do centro do "E" dentro da imagem (a imagem tem margem preta em volta)
+Gui.ICON_ID = "rbxassetid://110713840569608"
+Gui.ICON_ZOOM = 2.3
+Gui.ICON_CY = 0.481
 CONFIG.GuiW, CONFIG.GuiH = Gui.SIDE_W + Gui.PAGE_W, FOOTER_Y + 28
 -- ordem das abas
 Gui.TAB_ORDER = { "desc", "rec", "misc", "cred" }
@@ -3763,7 +3904,7 @@ Gui.TX = {
       { "Auto Replace", "Quando uma torre morre, o script recoloca no mesmo lugar e refaz todos os upgrades na ordem em que foram comprados, esperando o dinheiro se precisar. Funciona na gravação e no replay. Torres de revive/rebuild esperam o tempo certo para não serem recolocadas por engano." },
       { "Auto Claim", "No lobby, resgata sozinho as recompensas do Battle Pass e as missões do passe. A linha de status na aba Miscellaneous mostra o tier atual e quantas recompensas e missões já foram resgatadas." },
       { "Fast Mode", "Modo leve: reduz efeitos e iluminação para o jogo rodar mais leve. Os anéis das torres continuam visíveis e, ao desligar, tudo é restaurado." },
-      { "Tower Snapper", "Na gravação, se você colocar uma torre colada em outra, o script afasta a posição enviada ao servidor até o espaçamento mínimo (até 1.5 studs). Se não der para corrigir, a colocação é bloqueada e um aviso aparece. O mouse não se move: só a posição enviada é corrigida." },
+      { "Tower Snapper", "Na gravação, enquanto você move o preview da torre, o script empurra o cursor para o preview não entrar no espaçamento mínimo de outra torre. Ao clicar, a posição enviada ao servidor ainda é corrigida (até 1.5 studs); se não der para corrigir, a colocação é bloqueada e um aviso aparece." },
       { "Webhook", "Cole a URL de um webhook do Discord na aba Miscellaneous e clique SAVE. Ao fim de cada partida o script envia um resumo com resultado, recompensas, moedas e tempo." },
       { "Atalhos e LOG", "F7 grava · F8 para a gravação · RightCtrl minimiza (o botão E restaura a janela). O botão LOG copia o histórico para você enviar quando precisar de ajuda. O botão PT/EN troca o idioma." },
     },
@@ -3784,7 +3925,7 @@ Gui.TX = {
       { "Auto Replace", "When a tower dies, the script places it again in the same spot and redoes all upgrades in the order they were bought, waiting for cash if needed. Works while recording and while replaying. Revive/rebuild towers wait the right time so they are not re-placed by mistake." },
       { "Auto Claim", "In the lobby, it claims Battle Pass rewards and pass missions by itself. The status line in the Miscellaneous tab shows the current tier and how many rewards and missions were claimed." },
       { "Fast Mode", "Light mode: reduces effects and lighting so the game runs lighter. Tower rings stay visible and, when turned off, everything is restored." },
-      { "Tower Snapper", "While recording, if you place a tower stuck to another one, the script moves the position sent to the server until the minimum spacing is respected (up to 1.5 studs). If it cannot be fixed, the placement is blocked and a warning appears. The mouse does not move: only the sent position is corrected." },
+      { "Tower Snapper", "While recording, as you move the tower preview, the script pushes the cursor so the preview never enters another tower's minimum spacing. When you click, the position sent to the server is still corrected (up to 1.5 studs); if it cannot be fixed, the placement is blocked and a warning appears." },
       { "Webhook", "Paste a Discord webhook URL in the Miscellaneous tab and click SAVE. At the end of each match the script sends a summary with result, rewards, currency and time." },
       { "Hotkeys & LOG", "F7 records · F8 stops recording · RightCtrl minimizes (the E button restores the window). The LOG button copies the history so you can send it when you need help. The PT/EN button changes the language." },
     },
@@ -4227,7 +4368,7 @@ function Gui.build()
     Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = THEME.sub,
     TextXAlignment = Enum.TextXAlignment.Center, Text = Lang.t("footer"),
   }, root)
-  -- ---------- botão "E" (restaurar) ----------
+  -- ---------- botão "E" (restaurar) com o ícone do EYL ----------
   local BTN = math.max(20, math.floor(CONFIG.EButtonSize))
   local function clampBtn(x, y)
     local vp = viewport()
@@ -4237,14 +4378,31 @@ function Gui.build()
   local sx, sy = tostring(Cfg.get("lbtn", "")):match("^(%-?%d+),(%-?%d+)$")
   if sx then bx, by = tonumber(sx), tonumber(sy) end
   bx, by = clampBtn(bx, by)
+  -- o botão continua com o "E" em texto por baixo: se a imagem não carregar, o "E" aparece
   local restore = mk("TextButton", {
     Name = "Restore", Position = UDim2.new(0, bx, 0, by), Size = UDim2.new(0, BTN, 0, BTN),
     BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.1, BorderSizePixel = 0, AutoButtonColor = false,
     Font = Enum.Font.GothamBold, TextSize = math.floor(BTN * 0.66), TextColor3 = THEME.accent, Text = "E",
-    Visible = false, ZIndex = 10,
+    Visible = false, ZIndex = 10, ClipsDescendants = true,
   }, sg)
-  corner(restore, math.floor(BTN * 0.25))
+  corner(restore, 8)
   mk("UIStroke", { Color = THEME.accent, Thickness = 2, Transparency = 0.4 }, restore)
+  -- a imagem é maior que o botão e centralizada no "E" (o botão recorta o excesso de margem preta)
+  local icon = mk("ImageLabel", {
+    Name = "Icon", BackgroundTransparency = 1, BorderSizePixel = 0, Active = false,
+    AnchorPoint = Vector2.new(0.5, Gui.ICON_CY), Position = UDim2.new(0.5, 0, 0.5, 0),
+    Size = UDim2.new(Gui.ICON_ZOOM, 0, Gui.ICON_ZOOM, 0), Image = Gui.ICON_ID,
+    ScaleType = Enum.ScaleType.Stretch, ZIndex = 11,
+  }, restore)
+  task.delay(6, function()
+    if UNLOADED then return end
+    local ok, loaded = pcall(function() return icon.IsLoaded end)
+    if ok and loaded then
+      log("ícone do botão E: carregado")
+    else
+      log("ícone do botão E: NÃO carregou — o botão mostra o E em texto (o ID pode ser de Decal; mande o ID da Image)")
+    end
+  end)
   Gui.restoreBtn = restore
   makeDraggable(restore, restore, clampBtn, function(moved)
     if moved then
@@ -4630,6 +4788,10 @@ local function init()
   if as == "on" then AutoSkip.last = true elseif as == "off" then AutoSkip.last = false end
   -- espião de remotes sempre ativo: lembra o AutoSkip mesmo fora da gravação
   Recorder.installSpy()
+  -- Snapper de preview: roda a cada frame, só faz algo durante a gravação
+  track(game:GetService("RunService").Heartbeat:Connect(function()
+    if Recorder.active then pcall(Recorder.pullStep) end
+  end))
   local sel = Cfg.get("selected", "")
   if sel ~= "" and Store.read(sel) ~= nil then Gui.selected = sel end
   Gui.build()
