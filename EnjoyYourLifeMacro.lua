@@ -2101,7 +2101,7 @@ function Codec.decList(s)
   return out
 end
 -- >>> FIM DA PARTE 1/2 — a PARTE 2/2 (Recorder, Replayer, Auto Replace, GUI, init) continua daqui, no mesmo arquivo <<<
--- >>> INÍCIO DA PARTE 2/2 (cole logo depois da PARTE 1/2, no mesmo arquivo)
+-- >>> INÍCIO DA PARTE 2/3 (cole logo depois da PARTE 1, no mesmo arquivo)
 -- ============================================================
 --  RECORDER (espiona remotes via __namecall; o espião fica SEMPRE ativo
 --  para lembrar o estado do AutoSkip, mas só grava com F7)
@@ -3525,91 +3525,177 @@ function AutoReplace.rescan()
     if tw.dead and not tw.replacing and not tw.sold then AutoReplace.schedule(tw) end
   end
 end
+-- >>> FIM DA PARTE 2/3 — a PARTE 3/3 (Auto Max, Spam, partida/ciclo, GUI, init) continua daqui, no mesmo arquivo <<<
+-- >>> INÍCIO DA PARTE 3/3 (cole logo depois da PARTE 2/3, no mesmo arquivo) <<<
 -- ============================================================
---  NÍVEL MÁXIMO NA ÚLTIMA WAVE
---  Quando chega a wave do "# Waves=" do macro (e os passos gravados acabaram), sobe cada torre:
---  começa pelo caminho mais usado, depois o outro. Sem confirmação do servidor várias vezes
---  seguidas = caminho no máximo (testa de novo de tempos em tempos, caso fosse só dinheiro).
---  Respeita a regra do jogo (um caminho no nível 3 limita o outro ao nível 2).
---  Pausa enquanto houver torre morta/sendo recolocada (o Auto Replace tem prioridade).
+--  CONFIG FALLBACK (não quebra se a PARTE 1 não tiver a chave)
+-- ============================================================
+CONFIG.MaxOut = CONFIG.MaxOut or {}
+if CONFIG.MaxOut.Enabled == nil then CONFIG.MaxOut.Enabled = true end
+CONFIG.Spam = CONFIG.Spam or {}
+CONFIG.PathRule = CONFIG.PathRule or { LockAt = 3, OtherMax = 2 }
+CONFIG.Offsets = CONFIG.Offsets or {}
+if tonumber(CONFIG.Offsets.MinSpacing) == nil then CONFIG.Offsets.MinSpacing = 3.06 end
+
+-- ============================================================
+--  NÍVEL MÁXIMO NA ÚLTIMA WAVE (NOVO)
+--  Round-robin: uma subida por vez, todas crescem juntas.
+--  Torre morta/recolocando pula SÓ ela (com motivo no LOG).
+--  Falta de dinheiro conta menos pra "maxed" e a espera cresce.
+--  Caminho escolhido vai primeiro; se travar na regra do 3, o outro vai até o 2.
 -- ============================================================
 local MaxOut = {}
+MaxOut.finished = false
+MaxOut.allMaxOnce = false
+function MaxOut.isOn()
+  local v = tostring(Cfg.get("maxout_on", ""))
+  if v == "on" then return true end
+  if v == "off" then return false end
+  if CONFIG.MaxOut.Enabled == false then return false end
+  return true
+end
+function MaxOut.getPathMode()
+  local v = tostring(Cfg.get("maxout_path", "auto")):lower()
+  if v == "1" then return "1" end
+  if v == "2" then return "2" end
+  return "auto"
+end
+function MaxOut.orderFor(tw)
+  local m = MaxOut.getPathMode()
+  if m == "1" then return { 1, 2 } end
+  if m == "2" then return { 2, 1 } end
+  local l1 = (tw.lv and tw.lv[1]) or 0
+  local l2 = (tw.lv and tw.lv[2]) or 0
+  if l2 > l1 then return { 2, 1 } else return { 1, 2 } end
+end
+function MaxOut.getMO()
+  return {
+    FailsToMax = tonumber(CONFIG.MaxOut.FailsToMax) or 4,
+    RecheckEvery = tonumber(CONFIG.MaxOut.RecheckEvery) or 12,
+  }
+end
 function MaxOut.run(macro)
-  local MO = CONFIG.MaxOut
-  if not MO.Enabled then return end
+  MaxOut.finished = false
+  MaxOut.allMaxOnce = false
+  if not MaxOut.isOn() then
+    log("nível máximo: desligado na aba Auto Max — pulando")
+    MaxOut.finished = true
+    return
+  end
+  local MO = MaxOut.getMO()
   local gen = Reg.gen
   local function halt() return abort() or Match.ended or Reg.gen ~= gen end
   local last = tonumber(macro.waves) or 0
   for _, ev in ipairs(macro.events or {}) do
     if ev.wave > last then last = ev.wave end
   end
-  if last < 1 then return end
+  if last < 1 then MaxOut.finished = true; return end
   while not halt() and Wave.current < last do
     Wave.sync()
     waitEvent(Wave.bind, 1)
   end
   if halt() then return end
-  log("nível máximo: wave " .. last .. " alcançada — subindo as torres")
-  local state, summarized = {}, false
+  local modeTxt = MaxOut.getPathMode()
+  if modeTxt == "auto" then modeTxt = "automático" else modeTxt = "caminho " .. modeTxt end
+  log("nível máximo: wave " .. last .. " alcançada — subindo as torres (" .. modeTxt .. ")")
+  local state = {}
+  local lastSkipLog = {}
+  local summarized = false
   while not halt() do
-    local busy = false
+    local progressed, anyAlive, allMax = false, false, true
     for _, tw in ipairs(Reg.order) do
-      if not tw.sold and (tw.dead or tw.replacing) then busy = true; break end
-    end
-    if busy then
-      task.wait(1)
-    else
-      local progressed, allMax, any = false, true, false
-      for _, tw in ipairs(Reg.order) do
-        if halt() then break end
-        if tw.sold or not tw.alive or tw.dead or tw.replacing or not tw.id then continue end
-        any = true
-        local st = state[tw]
-        if not st then
-          st = { { fails = 0, retryAt = 0, maxed = false }, { fails = 0, retryAt = 0, maxed = false } }
-          state[tw] = st
+      if halt() then break end
+      if tw.sold then continue end
+      if not tw.id or not tw.alive or tw.dead or tw.replacing then
+        local reason
+        if tw.dead then reason = "morta/recolocando"
+        elseif tw.replacing then reason = "sendo recolocada"
+        elseif not tw.id then reason = "sem id (não confirmada)"
+        elseif not tw.alive then reason = "sem sinal de viva"
+        else reason = "indisponível" end
+        local cashTxt = "?"
+        pcall(function() cashTxt = tostring(Cash.peek() or "?") end)
+        local now = os.clock()
+        if not lastSkipLog[tw] or now - lastSkipLog[tw] > 10 then
+          lastSkipLog[tw] = now
+          local lv = "?"
+          pcall(function() lv = lvText(tw) end)
+          log(string.format("nível máximo: pulando torre %d (%s) — %s | %s | dinheiro %s",
+            tw.n or -1, tostring(tw.name or "?"), tostring(reason), tostring(lv), tostring(cashTxt)))
         end
-        while not halt() and not tw.dead and not tw.replacing do
-          local order = ((tw.lv and tw.lv[2] or 0) > (tw.lv and tw.lv[1] or 0)) and { 2, 1 } or { 1, 2 }
-          local did = false
-          for _, p in ipairs(order) do
-            local s = st[p]
-            if not s.maxed or os.clock() >= s.retryAt then
-              if Replayer.pathBlocked(tw, p) then
+        continue
+      end
+      anyAlive = true
+      local st = state[tw]
+      if not st then
+        st = { { fails = 0, retryAt = 0, maxed = false }, { fails = 0, retryAt = 0, maxed = false } }
+        state[tw] = st
+      end
+      local order = MaxOut.orderFor(tw)
+      for _, p in ipairs(order) do
+        local s = st[p]
+        local now = os.clock()
+        if s.maxed and now < s.retryAt then
+          -- em espera, tenta o outro caminho
+        else
+          if s.maxed and now >= s.retryAt then s.maxed, s.fails = false, 0 end
+          if Replayer.pathBlocked(tw, p) then
+            if not s.maxed then
+              local lv = "?"
+              pcall(function() lv = lvText(tw) end)
+              log(string.format("nível máximo: torre %d (%s) caminho %d travado pela regra do jogo (3 limita o outro ao 2) (%s)",
+                tw.n or -1, tostring(tw.name or "?"), p, tostring(lv)))
+            end
+            s.maxed, s.retryAt, s.fails = true, os.clock() + MO.RecheckEvery, MO.FailsToMax - 1
+          else
+            local ok = false
+            pcall(function() ok = Replayer.upgradeOnce(tw, p, 1, nil, halt) end)
+            if ok then
+              s.fails, s.maxed = 0, false
+              progressed = true
+              break -- só uma por rodada: todas crescem juntas
+            else
+              local cash = 0
+              pcall(function() cash = Cash.peek() or 0 end)
+              local lowCash = (tonumber(cash) or 0) < 2500
+              if lowCash then s.fails = s.fails + 0.5 else s.fails = s.fails + 1 end
+              local wait = 2 + (s.fails * 1.5)
+              local cap = MO.RecheckEvery * 2
+              if wait > cap then wait = cap end
+              s.retryAt = os.clock() + wait
+              if s.fails >= MO.FailsToMax then
                 if not s.maxed then
-                  log(string.format("nível máximo: torre %d (%s) caminho %d travado pela regra do jogo (%s)",
-                    tw.n, tostring(tw.name), p, lvText(tw)))
+                  local lv = "?"
+                  pcall(function() lv = lvText(tw) end)
+                  log(string.format("nível máximo: torre %d (%s) caminho %d sem mais upgrades (%s) | dinheiro %s",
+                    tw.n or -1, tostring(tw.name or "?"), p, tostring(lv), tostring(cash)))
                 end
-                s.maxed, s.retryAt, s.fails = true, os.clock() + MO.RecheckEvery, MO.FailsToMax - 1
-              elseif Replayer.upgradeOnce(tw, p, 1, nil, halt) then
-                s.fails, s.maxed = 0, false
-                did, progressed = true, true
-                break
-              else
-                s.fails += 1
-                if s.fails >= MO.FailsToMax then
-                  if not s.maxed then
-                    log(string.format("nível máximo: torre %d (%s) caminho %d sem mais upgrades (%d níveis)",
-                      tw.n, tostring(tw.name), p, tw.lv and tw.lv[p] or 0))
-                  end
-                  s.maxed, s.retryAt = true, os.clock() + MO.RecheckEvery
-                  s.fails = MO.FailsToMax - 1
-                end
+                s.maxed, s.retryAt = true, os.clock() + MO.RecheckEvery
               end
             end
           end
-          if not did then break end
         end
-        if not (st[1].maxed and st[2].maxed) then allMax = false end
       end
-      if any and allMax then
+      if not (st[1].maxed and st[2].maxed) then allMax = false end
+    end
+    if halt() then break end
+    if not anyAlive then
+      task.wait(1)
+    else
+      if allMax then
         if not summarized then
           summarized = true
           for _, tw in ipairs(Reg.order) do
-            if not tw.sold and tw.alive then
-              log(string.format("nível máximo: torre %d (%s) — %s", tw.n, tostring(tw.name), lvText(tw)))
+            if not tw.sold and tw.alive and tw.id then
+              local lv = "?"
+              pcall(function() lv = lvText(tw) end)
+              log(string.format("nível máximo: torre %d (%s) — %s", tw.n or -1, tostring(tw.name or "?"), tostring(lv)))
             end
           end
+          log("nível máximo: todas as torres no máximo — liberando o spam final")
+          MaxOut.allMaxOnce = true
+          MaxOut.finished = true
+          return
         end
       else
         summarized = false
@@ -3617,7 +3703,267 @@ function MaxOut.run(macro)
       if not progressed then task.wait(1) end
     end
   end
+  MaxOut.finished = true
 end
+
+-- ============================================================
+--  SPAM FINAL (última wave, depois do Auto Max)
+--  Mix: uma perto das suas torres, uma perto do boss/inimigos.
+--  Upa no caminho escolhido no Auto Max. Para quando a partida acaba.
+--  BOSS_NAMES: coloque o nome do boss aqui quando descobrir (sonda 2).
+--  Vazio = usa o grupo de inimigos (funciona sem saber o nome).
+-- ============================================================
+local Spam = {}
+Spam.BOSS_NAMES = {}
+Spam.placed = {}
+function Spam.isOn()
+  return tostring(Cfg.get("spam_on", "off")) == "on"
+end
+function Spam.macroTowers(macro)
+  local out, seen = {}, {}
+  if macro and macro.events then
+    for _, ev in ipairs(macro.events) do
+      if ev.type == "PLACE" and ev.name and not seen[ev.name] then
+        seen[ev.name] = true
+        out[#out + 1] = tostring(ev.name)
+      end
+    end
+  end
+  return out
+end
+function Spam.getTowerName(macro)
+  local want = tostring(Cfg.get("spam_tower", ""))
+  local avail = Spam.macroTowers(macro)
+  if #avail == 0 then return nil end
+  for _, nm in ipairs(avail) do if nm == want then return nm end end
+  return avail[1]
+end
+function Spam.getEnemyPositions()
+  local out = {}
+  local children = nil
+  pcall(function() children = game:GetService("Workspace").Game.Enemies:GetChildren() end)
+  if not children then return out end
+  for _, e in ipairs(children) do
+    pcall(function()
+      local nm = tostring(e.Name or "")
+      if #Spam.BOSS_NAMES > 0 then
+        local isBoss = false
+        for _, bn in ipairs(Spam.BOSS_NAMES) do
+          if nm:lower():find(tostring(bn):lower(), 1, true) then isBoss = true; break end
+        end
+        if not isBoss then return end
+      end
+      local pos = nil
+      if e:IsA("BasePart") then pos = e.Position
+      elseif e:IsA("Model") then
+        if e.PrimaryPart then pos = e.PrimaryPart.Position
+        else
+          local hr = e:FindFirstChild("HumanoidRootPart")
+          if hr and hr:IsA("BasePart") then pos = hr.Position end
+        end
+      end
+      if pos then out[#out + 1] = pos end
+    end)
+  end
+  return out
+end
+function Spam.getOwnPositions()
+  local out = {}
+  for _, tw in ipairs(Reg.order or {}) do
+    if not tw.sold and tonumber(tw.x) and tonumber(tw.z) then
+      out[#out + 1] = Vector3.new(tonumber(tw.x), tonumber(tw.y) or 0, tonumber(tw.z))
+    end
+  end
+  if #out == 0 then
+    pcall(function()
+      for _, t in ipairs(game:GetService("Workspace").Game.Towers:GetChildren()) do
+        if t:IsA("BasePart") then out[#out + 1] = t.Position end
+      end
+    end)
+  end
+  return out
+end
+function Spam.centroid(list)
+  if #list == 0 then return nil end
+  local sx, sy, sz = 0, 0, 0
+  for _, v in ipairs(list) do sx += v.X; sy += v.Y; sz += v.Z end
+  return Vector3.new(sx / #list, sy / #list, sz / #list)
+end
+function Spam.minSpacing()
+  local v = tonumber(CONFIG.Offsets.MinSpacing) or 3.06
+  if v < 3.06 then v = 3.06 end
+  return v
+end
+function Spam.isTooClose(x, z)
+  local m = Spam.minSpacing()
+  for _, tw in ipairs(Reg.order or {}) do
+    if not tw.sold and tonumber(tw.x) and tonumber(tw.z) then
+      local dx = tonumber(tw.x) - x
+      local dz = tonumber(tw.z) - z
+      if (dx * dx + dz * dz) < (m * m) then return true end
+    end
+  end
+  for _, p in ipairs(Spam.placed) do
+    local dx = p.X - x
+    local dz = p.Z - z
+    if (dx * dx + dz * dz) < (m * m) then return true end
+  end
+  return false
+end
+function Spam.towerCount()
+  local n = 0
+  pcall(function() n = #(game:GetService("Workspace").Game.Towers:GetChildren()) end)
+  if n == 0 then n = #(Reg.order or {}) end
+  return n
+end
+function Spam.placeSynthetic(towerName, x, z)
+  local n = nil
+  pcall(function() n = Reg.nextNum() end)
+  if not tonumber(n) then n = #(Reg.order or {}) + 1 end
+  local ev = { type = "PLACE", wave = Wave.current or 0, n = n, name = towerName, x = x, y = 0, z = z, rot = 0, mult = 1 }
+  if Replayer and type(Replayer.exec) == "function" then
+    local okExec = nil
+    pcall(function() okExec = Replayer.exec(ev) end)
+    local t0 = os.clock()
+    while os.clock() - t0 < 8 do
+      if abort() or Match.ended then break end
+      local tw = nil
+      pcall(function() tw = Reg.byNum(n) end)
+      if tw and tw.id then return true, tw end
+      task.wait(0.3)
+    end
+    local tw = nil
+    pcall(function() tw = Reg.byNum(n) end)
+    if tw and tw.id then return true, tw end
+    return false, nil
+  end
+  if Replayer and type(Replayer.placeOnce) == "function" then
+    local ok = nil
+    pcall(function() ok = Replayer.placeOnce(n, towerName, x, 0, z, 0) end)
+    if ok then
+      local tw = nil
+      pcall(function() tw = Reg.byNum(n) end)
+      if tw and tw.id then return true, tw end
+    end
+    return false, nil
+  end
+  return false, nil
+end
+function Spam.maxSingleTower(tw, haltFn)
+  local order = MaxOut.orderFor(tw)
+  for _, p in ipairs(order) do
+    local fails = 0
+    while not haltFn() and tw.alive and not tw.dead and not tw.replacing and tw.id do
+      if Replayer.pathBlocked(tw, p) then
+        local lv = "?"
+        pcall(function() lv = lvText(tw) end)
+        log(string.format("spam final: torre %d (%s) caminho %d travado pela regra (%s)",
+          tw.n or -1, tostring(tw.name or "?"), p, tostring(lv)))
+        break
+      end
+      local ok = false
+      pcall(function() ok = Replayer.upgradeOnce(tw, p, 1, nil, haltFn) end)
+      if ok then fails = 0
+      else
+        fails += 1
+        local cash = 0
+        pcall(function() cash = Cash.peek() or 0 end)
+        if (tonumber(cash) or 0) < 2500 then
+          task.wait(2)
+          if fails > 6 then break end
+        else
+          if fails >= 3 then break end
+          task.wait(1)
+        end
+      end
+    end
+    if haltFn() then break end
+  end
+end
+function Spam.run(macro)
+  Spam.placed = {}
+  if not Spam.isOn() then return end
+  local gen = Reg.gen
+  local function halt() return abort() or Match.ended or Reg.gen ~= gen end
+  if halt() then return end
+  local towerName = Spam.getTowerName(macro)
+  if not towerName or towerName == "" then
+    log("spam final: nenhuma torre escolhida — escolha na aba Auto Max")
+    return
+  end
+  log("spam final: iniciando com " .. tostring(towerName) .. " (para quando a partida acabar)")
+  local nearOwn = true
+  local fails = 0
+  while not halt() do
+    if Spam.towerCount() >= 140 then
+      log("spam final: limite de 140 torres — parando")
+      break
+    end
+    local cash = 0
+    pcall(function() cash = Cash.peek() or 0 end)
+    if (tonumber(cash) or 0) < 800 then
+      task.wait(1.5)
+    else
+      local enemies = Spam.getEnemyPositions()
+      local own = Spam.getOwnPositions()
+      local target, mode = nil, "torres"
+      if nearOwn and #own > 0 then
+        target, mode = own[math.random(1, #own)], "torres"
+      elseif #enemies > 0 then
+        target = Spam.centroid(enemies)
+        if not target then target = enemies[math.random(1, #enemies)] end
+        mode = "boss"
+      elseif #own > 0 then
+        target, mode = own[math.random(1, #own)], "torres"
+      else
+        log("spam final: sem alvo (sem torres e sem inimigos) — aguardando")
+        task.wait(2)
+        nearOwn = not nearOwn
+        continue
+      end
+      nearOwn = not nearOwn
+      local placedOk = false
+      local tried = 0
+      for _, r in ipairs({ 3.15, 4.2, 5.5 }) do
+        if placedOk or halt() then break end
+        for _, a in ipairs({ 0, 45, 90, 135, 180, 225, 270, 315 }) do
+          if halt() then break end
+          local rad = math.rad(a + math.random(-8, 8))
+          local x = target.X + math.cos(rad) * r
+          local z = target.Z + math.sin(rad) * r
+          if Spam.isTooClose(x, z) then
+            log(string.format("spam final: ponto recusado (%.1f, %.1f) (%s) — muito perto de outra torre", x, z, mode))
+            tried += 1
+          else
+            local ok, tw = Spam.placeSynthetic(towerName, x, z)
+            if ok and tw then
+              log(string.format("spam final: torre colocada %s em (%.1f, %.1f) (%s)", tostring(towerName), x, z, mode))
+              Spam.placed[#Spam.placed + 1] = Vector3.new(x, 0, z)
+              pcall(function() Spam.maxSingleTower(tw, halt) end)
+              placedOk = true
+              fails = 0
+              break
+            else
+              log(string.format("spam final: servidor recusou %s em (%.1f, %.1f) (%s)", tostring(towerName), x, z, mode))
+              tried += 1
+            end
+          end
+          if tried >= 4 and not placedOk then task.wait(0.2) end
+        end
+      end
+      if not placedOk then
+        fails += 1
+        log("spam final: nenhuma posição livre ao redor do alvo (" .. mode .. ") — tentativa " .. fails)
+        if fails >= 5 then log("spam final: 5 rodadas sem colocar — aguardando 5s"); task.wait(5); fails = 0
+        else task.wait(1.5) end
+      else
+        task.wait(0.8)
+      end
+    end
+  end
+  log("spam final: encerrado (partida acabou ou limite/dinheiro)")
+end
+
 -- ============================================================
 --  REPLAYER · partida / ciclo / play / stop
 -- ============================================================
@@ -3635,9 +3981,6 @@ local function reVote(target)
   task.wait(0.6)
   Net.fire("MapVoteReady")
 end
--- AutoSkip por wave, conforme a linha "# AutoSkip=" do macro.
--- Envia o estado em TODA mudança de wave (o jogo guarda essa opção na conta e
--- pode ignorar comandos no comecinho da partida; reenviar por wave garante).
 local function startAutoSkipEnforcer(autoPlan)
   AutoSkip.enfWave = nil
   task.spawn(function()
@@ -3662,7 +4005,6 @@ function Replayer.matchRun(macro)
   Reg.reset()
   Replayer.warned = {}
   Replayer.autoOn = nil
-  -- com a linha "# AutoSkip=" (inclusive NONE) o macro manda; sem ela valem os eventos AUTOSKIP
   if macro.autoStr then
     if macro.autoAll then
       Replayer.autoOn = setmetatable({}, { __index = function() return true end })
@@ -3720,7 +4062,6 @@ function Replayer.matchRun(macro)
       end
       if Speed.mode ~= "OFF" then task.spawn(Speed.setMode, Speed.mode) end
       Replayer.skipOn = false
-      -- a wave 0 (contagem de 15s) começa quando o estado vira Running: eventos da wave 0 rodam já
       if Wave.current < 0 then Wave.set(0, Match.runningAt) end
       if Replayer.autoOn then startAutoSkipEnforcer(Replayer.autoOn) end
       while not abort() and not Match.ended and Wave.current < macro.startWave do Wave.sync(); task.wait(0.3) end
@@ -3733,7 +4074,11 @@ function Replayer.matchRun(macro)
       end
       if finished then
         log(string.format("todos os eventos executados (%d/%d), aguardando o fim da partida", processed, total))
-        task.spawn(MaxOut.run, macro)
+        task.spawn(function()
+          pcall(MaxOut.run, macro)
+          if abort() or Match.ended then return end
+          pcall(Spam.run, macro)
+        end)
       else
         local ev = stoppedAt and macro.events[stoppedAt]
         log(string.format("a partida acabou ANTES do fim do macro: %d/%d eventos processados | parou no evento %s (%s, wave %s) | wave atual %d",
@@ -3775,7 +4120,7 @@ function Replayer.cycle(macro)
       return
     end
     Toast.show(Lang.t("lobbyStart"), 3)
-    Claim.tick() -- abre o passe sozinho se precisar; atualiza o tier
+    Claim.tick()
     if abort() then return end
     local t0 = os.clock()
     while not Levels.passReady and os.clock() - t0 < 10 and not abort() do
@@ -3786,7 +4131,7 @@ function Replayer.cycle(macro)
     if not Levels.passReady then log("passe não confirmado — seguindo sem ele") end
     pcall(Currency.update)
     Loadout.apply(macro)
-    task.wait(rand(1.5, 3.5)) -- espera aleatória no lobby
+    task.wait(rand(1.5, 3.5))
     Lobby.start(macro)
   elseif IN_MATCH then
     Replayer.matchRun(macro)
@@ -3841,8 +4186,7 @@ function Replayer.play(name, resumed)
     local fails = 0
     while Replayer.active and not Replayer.stopFlag and not UNLOADED and Replayer.token == my do
       local ok, err = pcall(Replayer.cycle, macro)
-      if ok then
-        fails = 0
+      if ok then fails = 0
       else
         fails += 1
         wlog("replay: " .. tostring(err))
@@ -3870,31 +4214,32 @@ function Replayer.stop(keepResume)
   Gui.refresh(true)
   Gui.updateRows()
 end
+
 -- ============================================================
---  GUI (barra lateral com abas: Description · Record & Replay · Miscellaneous · Credits)
+--  GUI (barra lateral: Description · Record & Replay · Auto Max · Miscellaneous · Credits)
 -- ============================================================
 local FOOTER_Y = 340
--- tamanhos: barra lateral + área da aba. Janela alta (540 x 368), não achatada.
 Gui.SIDE_W, Gui.PAGE_W = 132, 408
-Gui.HEADER_H = 40          -- altura do cabeçalho
-Gui.DROP_Y = 188           -- onde a lista de macros começa dentro da aba Record & Replay
-Gui.TAB_ON = Color3.fromRGB(12, 44, 32) -- fundo da aba ativa (verde escuro)
--- ícone do botão "E" (minimizado): decal do EYL. ZOOM = quanto a imagem é maior que o botão;
--- CY = altura (0..1) do centro do "E" dentro da imagem (a imagem tem margem preta em volta)
+Gui.HEADER_H = 40
+Gui.DROP_Y = 188
+Gui.TAB_ON = Color3.fromRGB(12, 44, 32)
 Gui.ICON_ID = "rbxassetid://110713840569608"
 Gui.ICON_ZOOM = 2.3
 Gui.ICON_CY = 0.481
 CONFIG.GuiW, CONFIG.GuiH = Gui.SIDE_W + Gui.PAGE_W, FOOTER_Y + 28
--- ordem das abas
-Gui.TAB_ORDER = { "desc", "rec", "misc", "cred" }
--- ------------------------------------------------------------
---  TEXTOS DAS ABAS  (EDITE AQUI: a aba Description é "descTitle", "descBody" e a lista "desc")
---  Cada item de "desc" é { título, texto }. A lista em pt e en deve ter a mesma quantidade de itens.
--- ------------------------------------------------------------
+Gui.TAB_ORDER = { "desc", "rec", "max", "misc", "cred" }
 Gui.TX = {
   pt = {
-    tab_desc = "Description", tab_rec = "Record & Replay", tab_misc = "Miscellaneous", tab_cred = "Credits",
+    tab_desc = "Description", tab_rec = "Record & Replay", tab_max = "Auto Max", tab_misc = "Miscellaneous", tab_cred = "Credits",
     snapper = "Tower Snapper",
+    maxTitle = "AUTO MAX + SPAM FINAL",
+    maxOn = "Auto Max (upar tudo)",
+    maxPathTitle = "Caminho para maximizar",
+    maxAuto = "Automático", maxP1 = "Caminho 1", maxP2 = "Caminho 2",
+    spamOn = "Spam final (última wave)",
+    spamTowerTitle = "Torre do spam (clique p/ trocar)",
+    spamNoMacro = "Escolha um macro primeiro",
+    maxHelp = "Auto Max sobe tudo na última wave no caminho escolhido. Se um caminho chegar no 3, o outro vai só até o 2 (regra do jogo). O Spam começa depois do Auto Max, num mix perto das suas torres e perto do boss, upando no mesmo caminho. Para quando a partida acaba.",
     descTitle = "EYL — Enjoy Your Life",
     descBody = "Macro de gravação e replay para Tower Defense X. Role a lista para ver o que cada função faz.",
     desc = {
@@ -3914,8 +4259,16 @@ Gui.TX = {
     roleOwner = "Dono", roleMain = "Programador principal", roleContrib = "Contribuidor",
   },
   en = {
-    tab_desc = "Description", tab_rec = "Record & Replay", tab_misc = "Miscellaneous", tab_cred = "Credits",
+    tab_desc = "Description", tab_rec = "Record & Replay", tab_max = "Auto Max", tab_misc = "Miscellaneous", tab_cred = "Credits",
     snapper = "Tower Snapper",
+    maxTitle = "AUTO MAX + FINAL SPAM",
+    maxOn = "Auto Max (max all)",
+    maxPathTitle = "Path to maximize",
+    maxAuto = "Automatic", maxP1 = "Path 1", maxP2 = "Path 2",
+    spamOn = "Final spam (last wave)",
+    spamTowerTitle = "Spam tower (click to change)",
+    spamNoMacro = "Pick a macro first",
+    maxHelp = "Auto Max maxes everything on the last wave on the chosen path. If one path hits 3, the other only goes to 2 (game rule). Spam starts after Auto Max, mixed near your towers and near the boss, upgrading on the same path. Stops when the match ends.",
     descTitle = "EYL — Enjoy Your Life",
     descBody = "Recording and replay macro for Tower Defense X. Scroll the list to see what each feature does.",
     desc = {
@@ -3943,7 +4296,6 @@ function Gui.descList()
   local t = Gui.TX[Lang.code] or Gui.TX.pt
   return t.desc or Gui.TX.pt.desc
 end
--- créditos (nome, chave do cargo em Gui.TX)
 Gui.CREDITS = {
   { "deltanasia", "roleOwner" },
   { "Claude", "roleMain" },
@@ -3959,7 +4311,6 @@ local function corner(inst, r)
   local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r); c.Parent = inst
   return c
 end
--- efeito de passar o mouse / clicar: uma camada branca translúcida por cima do botão
 function Gui.addFx(btn, r)
   pcall(function() btn.AutoButtonColor = false end)
   local ov = mk("Frame", {
@@ -4045,29 +4396,20 @@ local function makeMacroRow(parent, index, name)
   btn.MouseButton1Click:Connect(function() Gui.selectMacro(name) end)
   return { btn = btn }
 end
--- botão LOG: copia o histórico de mensagens [EYL] (últimas linhas) para a área de transferência;
--- sem clipboard, salva em CONFIG.LogFile
 function Gui.copyLog()
   local text = table.concat(LOGBUF, "\n")
   local clip = setclipboard or toclipboard
   if clip then
     local ok = pcall(clip, text)
-    if ok then
-      Toast.show(string.format(Lang.t("logCopied"), #LOGBUF), 3)
-      return
-    end
+    if ok then Toast.show(string.format(Lang.t("logCopied"), #LOGBUF), 3); return end
   end
   if HAS_FS and writefile then
     if not isfolder(CONFIG.SaveFolder) then pcall(makefolder, CONFIG.SaveFolder) end
     local ok = pcall(writefile, CONFIG.LogFile, text)
-    if ok then
-      Toast.show(Lang.t("logSaved"), 4)
-      return
-    end
+    if ok then Toast.show(Lang.t("logSaved"), 4); return end
   end
   Toast.show(Lang.t("logFail"), 4)
 end
--- troca de aba (aba ativa: fundo verde escuro, texto verde e barrinha verde na esquerda)
 function Gui.setTab(key)
   local r = Gui.refs
   if not (r and r.pages and r.pages[key]) then return end
@@ -4083,6 +4425,33 @@ function Gui.setTab(key)
   end
   Cfg.set("tab", key)
 end
+function Gui.macroTowerNames()
+  local out, seen = {}, {}
+  local name = Gui.selected
+  if not name then return out end
+  local content = Store.read(name)
+  if not content then return out end
+  local ok, macro = pcall(Store.parse, content)
+  if not ok or not macro or not macro.events then return out end
+  for _, ev in ipairs(macro.events) do
+    if ev.type == "PLACE" and ev.name and not seen[ev.name] then
+      seen[ev.name] = true
+      out[#out + 1] = tostring(ev.name)
+    end
+  end
+  return out
+end
+function Gui.cycleSpamTower()
+  local list = Gui.macroTowerNames()
+  if #list == 0 then Toast.show(Gui.tx("spamNoMacro"), 2.5); return end
+  local cur = tostring(Cfg.get("spam_tower", ""))
+  local idx = 0
+  for i, nm in ipairs(list) do if nm == cur then idx = i; break end end
+  local nxt = list[(idx % #list) + 1]
+  Cfg.set("spam_tower", nxt)
+  log("spam final: torre escolhida — " .. tostring(nxt))
+  Gui.refresh(true)
+end
 function Gui.build()
   local SIDE, PAGE, HH = Gui.SIDE_W, Gui.PAGE_W, Gui.HEADER_H
   local sg = mk("ScreenGui", {
@@ -4097,12 +4466,10 @@ function Gui.build()
   }, sg)
   Gui.root = root
   corner(root, 12)
-  -- degradê suave no fundo (o fundo é branco; a cor vem do degradê)
   mk("UIGradient", {
     Color = ColorSequence.new(Color3.fromRGB(20, 22, 26), Color3.fromRGB(3, 3, 5)), Rotation = 90,
   }, root)
   mk("UIStroke", { Color = THEME.accent, Thickness = 1, Transparency = 0.72 }, root)
-  -- ---------- cabeçalho ----------
   local header = mk("Frame", { Name = "Header", Size = UDim2.new(1, 0, 0, HH), BackgroundColor3 = THEME.panel2, BorderSizePixel = 0 }, root)
   corner(header, 12)
   mk("Frame", { Name = "HeaderFill", Position = UDim2.new(0, 0, 1, -12), Size = UDim2.new(1, 0, 0, 12), BackgroundColor3 = THEME.panel2, BorderSizePixel = 0 }, header)
@@ -4130,12 +4497,11 @@ function Gui.build()
     Gui.addFx(b, 7)
     return b
   end
-  local logBtn   = headerBtn("LOG", -148, 36)
+  local logBtn = headerBtn("LOG", -148, 36)
   logBtn.TextSize = 10
-  local langBtn  = headerBtn(string.upper(Lang.code), -106, 28)
-  local minBtn   = headerBtn("—", -72, 28)
+  local langBtn = headerBtn(string.upper(Lang.code), -106, 28)
+  local minBtn = headerBtn("—", -72, 28)
   local closeBtn = headerBtn("X", -38, 28, THEME.danger)
-  -- ---------- barra lateral ----------
   local sidebar = mk("Frame", {
     Name = "Side", Position = UDim2.new(0, 0, 0, HH + 1), Size = UDim2.new(0, SIDE, 1, -(HH + 1)), BackgroundTransparency = 1,
   }, root)
@@ -4161,7 +4527,6 @@ function Gui.build()
     b.MouseButton1Click:Connect(function() Gui.setTab(key) end)
     tabBtns[key] = b
   end
-  -- ---------- páginas (cada uma começa abaixo do cabeçalho) ----------
   local pages = {}
   local function mkPage(key)
     local pg = mk("Frame", {
@@ -4171,10 +4536,7 @@ function Gui.build()
     pages[key] = pg
     return pg
   end
-  local pDesc, pRec, pMisc, pCred = mkPage("desc"), mkPage("rec"), mkPage("misc"), mkPage("cred")
-  -- (as posições abaixo são dentro da página: 0 = logo abaixo do cabeçalho; largura útil 14..394;
-  --  altura útil das abas: de 0 até ~299, onde começa o rodapé)
-  -- ===== aba Description (lista rolável: um card por função) =====
+  local pDesc, pRec, pMax, pMisc, pCred = mkPage("desc"), mkPage("rec"), mkPage("max"), mkPage("misc"), mkPage("cred")
   local descScroll = mk("ScrollingFrame", {
     Name = "DescScroll", Position = UDim2.new(0, 14, 0, 10), Size = UDim2.new(0, PAGE - 28, 0, FOOTER_Y - HH - 18),
     BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = THEME.accent,
@@ -4212,7 +4574,6 @@ function Gui.build()
     local t, b = descCard(i, d[1], d[2], 12)
     descCards[i] = { t = t, b = b }
   end
-  -- ===== aba Record & Replay (distribuída na altura toda da aba: 0 .. ~292) =====
   local status = mk("TextLabel", {
     Position = UDim2.new(0, 14, 0, 12), Size = UDim2.new(0, 120, 0, 38), BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.sub,
@@ -4270,7 +4631,6 @@ function Gui.build()
   }, pRec)
   corner(playBtn, 9)
   Gui.addFx(playBtn, 9)
-  -- cartão "como usar" (fica atrás da lista de macros quando ela abre): altura = texto + margens iguais
   local helpCard = mk("Frame", {
     Position = UDim2.new(0, 14, 0, Gui.DROP_Y), Size = UDim2.new(0, 380, 0, 104),
     BackgroundColor3 = THEME.panel2, BorderSizePixel = 0,
@@ -4297,16 +4657,65 @@ function Gui.build()
   local macroScroll = mk("ScrollingFrame", {
     Position = UDim2.new(0, 4, 0, 4), Size = UDim2.new(1, -8, 1, -8), BackgroundTransparency = 1,
     BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = THEME.accent,
-    CanvasSize = UDim2.new(),
-    ScrollingDirection = Enum.ScrollingDirection.Y,
+    CanvasSize = UDim2.new(), ScrollingDirection = Enum.ScrollingDirection.Y,
   }, macroDrop)
   macroScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
   mk("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, macroScroll)
-  -- ===== aba Miscellaneous (preenche a altura da aba: toggles de 48 px, espaçamento maior) =====
+  -- ===== aba Auto Max =====
+  local maxTitle = mk("TextLabel", {
+    Position = UDim2.new(0, 14, 0, 12), Size = UDim2.new(0, 380, 0, 16), BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.accent,
+    TextXAlignment = Enum.TextXAlignment.Left, Text = Gui.tx("maxTitle"),
+  }, pMax)
+  local tMax = makeToggle(pMax, 14, 36, 183, Gui.tx("maxOn"), 48)
+  local tSpam = makeToggle(pMax, 211, 36, 183, Gui.tx("spamOn"), 48)
+  local pathTitle = mk("TextLabel", {
+    Position = UDim2.new(0, 14, 0, 94), Size = UDim2.new(0, 380, 0, 16), BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.sub,
+    TextXAlignment = Enum.TextXAlignment.Left, Text = Gui.tx("maxPathTitle"),
+  }, pMax)
+  local pathBtns = {}
+  for i, mode in ipairs({ "auto", "1", "2" }) do
+    local x = ({ 14, 144, 274 })[i]
+    local txt = mode == "auto" and Gui.tx("maxAuto") or Gui.tx(mode == "1" and "maxP1" or "maxP2")
+    local b = mk("TextButton", {
+      Position = UDim2.new(0, x, 0, 114), Size = UDim2.new(0, 120, 0, 38), BackgroundColor3 = THEME.panel2,
+      BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.text, Text = txt,
+    }, pMax)
+    corner(b, 9)
+    Gui.addFx(b, 9)
+    pathBtns[mode] = b
+    b.MouseButton1Click:Connect(function()
+      Cfg.set("maxout_path", mode)
+      log("nível máximo: caminho escolhido — " .. (mode == "auto" and "automático" or ("caminho " .. mode)))
+      Gui.refresh(true)
+    end)
+  end
+  local spamTowerLbl = mk("TextLabel", {
+    Position = UDim2.new(0, 14, 0, 162), Size = UDim2.new(0, 380, 0, 16), BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.sub,
+    TextXAlignment = Enum.TextXAlignment.Left, Text = Gui.tx("spamTowerTitle"),
+  }, pMax)
+  local spamTowerBtn = mk("TextButton", {
+    Position = UDim2.new(0, 14, 0, 182), Size = UDim2.new(0, 380, 0, 36), BackgroundColor3 = THEME.panel2,
+    BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.text,
+    TextTruncate = Enum.TextTruncate.AtEnd, Text = "...",
+  }, pMax)
+  corner(spamTowerBtn, 9)
+  mk("UIStroke", { Color = THEME.border, Thickness = 1 }, spamTowerBtn)
+  Gui.addFx(spamTowerBtn, 9)
+  spamTowerBtn.MouseButton1Click:Connect(function() Gui.cycleSpamTower() end)
+  local maxHelp = mk("TextLabel", {
+    Position = UDim2.new(0, 16, 0, 228), Size = UDim2.new(0, 376, 0, 60), BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.sub, TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+    Text = Gui.tx("maxHelp"),
+  }, pMax)
+  -- ===== aba Miscellaneous =====
   local tReplace = makeToggle(pMisc, 14, 14, 183, Lang.t("autoReplace"), 48)
-  local tClaim   = makeToggle(pMisc, 211, 14, 183, Lang.t("autoClaim"), 48)
-  local tFast    = makeToggle(pMisc, 14, 70, 183, Lang.t("fastMode"), 48)
-  local tSnap    = makeToggle(pMisc, 211, 70, 183, Gui.tx("snapper"), 48)
+  local tClaim = makeToggle(pMisc, 211, 14, 183, Lang.t("autoClaim"), 48)
+  local tFast = makeToggle(pMisc, 14, 70, 183, Lang.t("fastMode"), 48)
+  local tSnap = makeToggle(pMisc, 211, 70, 183, Gui.tx("snapper"), 48)
   local claimLbl = mk("TextLabel", {
     Position = UDim2.new(0, 16, 0, 132), Size = UDim2.new(0, 376, 0, 18), BackgroundTransparency = 1,
     Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.sub,
@@ -4341,7 +4750,6 @@ function Gui.build()
     TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
     Text = Gui.tx("webHelp"),
   }, pMisc)
-  -- ===== aba Credits (3 cards de 84 px, espaço de 12 px: ocupam até ~290) =====
   local credRows = {}
   for i, c in ipairs(Gui.CREDITS) do
     local y = 14 + (i - 1) * 96
@@ -4362,13 +4770,11 @@ function Gui.build()
       TextXAlignment = Enum.TextXAlignment.Left, Text = Gui.tx(c[2]),
     }, card)
   end
-  -- ---------- rodapé (fica no fundo da janela, desce junto com a lista de macros) ----------
   local footer = mk("TextLabel", {
     Position = UDim2.new(0, SIDE + 14, 0, FOOTER_Y), Size = UDim2.new(0, 380, 0, 18), BackgroundTransparency = 1,
     Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = THEME.sub,
     TextXAlignment = Enum.TextXAlignment.Center, Text = Lang.t("footer"),
   }, root)
-  -- ---------- botão "E" (restaurar) com o ícone do EYL ----------
   local BTN = math.max(20, math.floor(CONFIG.EButtonSize))
   local function clampBtn(x, y)
     local vp = viewport()
@@ -4378,7 +4784,6 @@ function Gui.build()
   local sx, sy = tostring(Cfg.get("lbtn", "")):match("^(%-?%d+),(%-?%d+)$")
   if sx then bx, by = tonumber(sx), tonumber(sy) end
   bx, by = clampBtn(bx, by)
-  -- o botão continua com o "E" em texto por baixo: se a imagem não carregar, o "E" aparece
   local restore = mk("TextButton", {
     Name = "Restore", Position = UDim2.new(0, bx, 0, by), Size = UDim2.new(0, BTN, 0, BTN),
     BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.1, BorderSizePixel = 0, AutoButtonColor = false,
@@ -4387,7 +4792,6 @@ function Gui.build()
   }, sg)
   corner(restore, 8)
   mk("UIStroke", { Color = THEME.accent, Thickness = 2, Transparency = 0.4 }, restore)
-  -- a imagem é maior que o botão e centralizada no "E" (o botão recorta o excesso de margem preta)
   local icon = mk("ImageLabel", {
     Name = "Icon", BackgroundTransparency = 1, BorderSizePixel = 0, Active = false,
     AnchorPoint = Vector2.new(0.5, Gui.ICON_CY), Position = UDim2.new(0.5, 0, 0.5, 0),
@@ -4397,19 +4801,13 @@ function Gui.build()
   task.delay(6, function()
     if UNLOADED then return end
     local ok, loaded = pcall(function() return icon.IsLoaded end)
-    if ok and loaded then
-      log("ícone do botão E: carregado")
-    else
-      log("ícone do botão E: NÃO carregou — o botão mostra o E em texto (o ID pode ser de Decal; mande o ID da Image)")
-    end
+    if ok and loaded then log("ícone do botão E: carregado")
+    else log("ícone do botão E: NÃO carregou — o botão mostra o E em texto (o ID pode ser de Decal; mande o ID da Image)") end
   end)
   Gui.restoreBtn = restore
   makeDraggable(restore, restore, clampBtn, function(moved)
-    if moved then
-      Cfg.set("lbtn", math.floor(restore.Position.X.Offset) .. "," .. math.floor(restore.Position.Y.Offset))
-    elseif Gui.minimized then
-      Gui.toggleMinimize()
-    end
+    if moved then Cfg.set("lbtn", math.floor(restore.Position.X.Offset) .. "," .. math.floor(restore.Position.Y.Offset))
+    elseif Gui.minimized then Gui.toggleMinimize() end
   end)
   Gui.refs = {
     title = title, logBtn = logBtn, langBtn = langBtn, minBtn = minBtn, closeBtn = closeBtn,
@@ -4417,6 +4815,8 @@ function Gui.build()
     toggles = { replace = tReplace, fast = tFast, claim = tClaim, snap = tSnap },
     claim = claimLbl,
     speedTitle = speedTitle, speedCur = speedCur, speedBtns = speedBtns,
+    maxTitle = maxTitle, tMax = tMax, tSpam = tSpam, pathTitle = pathTitle, pathBtns = pathBtns,
+    spamTowerLbl = spamTowerLbl, spamTowerBtn = spamTowerBtn, maxHelp = maxHelp,
     webLabel = webLabel, webBox = webBox, saveBtn = saveBtn, webHelp = webHelp,
     macrosBtn = macrosBtn, playBtn = playBtn, macroDrop = macroDrop, macroScroll = macroScroll, footer = footer,
     pages = pages, tabBtns = tabBtns, descTitle = descTitle, descBody = descBody, descCards = descCards,
@@ -4458,14 +4858,25 @@ function Gui.build()
     log("Tower Snapper " .. (CONFIG.Snapper.Enabled and "ligado" or "desligado"))
     Gui.refresh(true)
   end)
+  tMax.holder.MouseButton1Click:Connect(function()
+    local on = not MaxOut.isOn()
+    Cfg.set("maxout_on", on and "on" or "off")
+    log("Auto Max " .. (on and "ligado" or "desligado"))
+    Gui.refresh(true)
+  end)
+  tSpam.holder.MouseButton1Click:Connect(function()
+    local on = not Spam.isOn()
+    Cfg.set("spam_on", on and "on" or "off")
+    log("Spam final " .. (on and "ligado" or "desligado"))
+    Gui.refresh(true)
+  end)
   saveBtn.MouseButton1Click:Connect(function()
     Webhook.setUrl(webBox.Text)
     Toast.show(Lang.t("webSaved"), 2)
   end)
   macrosBtn.MouseButton1Click:Connect(function() Gui.toggleMacros() end)
   playBtn.MouseButton1Click:Connect(function()
-    if Replayer.active then
-      Replayer.stop()
+    if Replayer.active then Replayer.stop()
     else
       if Recorder.active then return end
       if not Gui.selected then Toast.show(Lang.t("selectMacro"), 2.5); return end
@@ -4485,7 +4896,6 @@ function Gui.build()
     if inside(macroDrop) or inside(macrosBtn) then return end
     Gui.toggleMacros()
   end))
-  -- aba inicial: a última usada (padrão: Description)
   local savedTab = tostring(Cfg.get("tab", "desc"))
   Gui.setTab(pages[savedTab] and savedTab or "desc")
   Gui.placeSafely()
@@ -4543,7 +4953,6 @@ function Gui.applyLayout(animate)
   if not (Gui.root and r and r.macroDrop and r.footer) then return end
   local open = Gui.macrosOpen
   local dh = open and Gui.dropHeight() or 0
-  -- a lista abre no espaço livre da aba; a janela só cresce (para baixo) se ela não couber
   local extra = 0
   if open then extra = math.max(0, Gui.HEADER_H + 1 + Gui.DROP_Y + dh + 8 - FOOTER_Y) end
   local H = CONFIG.GuiH + extra
@@ -4650,6 +5059,15 @@ function Gui.applyLang()
   r.toggles.fast.label.Text = Lang.t("fastMode")
   r.toggles.claim.label.Text = Lang.t("autoClaim")
   r.toggles.snap.label.Text = Gui.tx("snapper")
+  r.maxTitle.Text = Gui.tx("maxTitle")
+  r.tMax.label.Text = Gui.tx("maxOn")
+  r.tSpam.label.Text = Gui.tx("spamOn")
+  r.pathTitle.Text = Gui.tx("maxPathTitle")
+  if r.pathBtns.auto then r.pathBtns.auto.Text = Gui.tx("maxAuto") end
+  if r.pathBtns["1"] then r.pathBtns["1"].Text = Gui.tx("maxP1") end
+  if r.pathBtns["2"] then r.pathBtns["2"].Text = Gui.tx("maxP2") end
+  r.spamTowerLbl.Text = Gui.tx("spamTowerTitle")
+  r.maxHelp.Text = Gui.tx("maxHelp")
   for i, opt in ipairs(CONFIG.SpeedOptions) do
     if r.speedBtns[i] then r.speedBtns[i].Text = opt end
   end
@@ -4698,8 +5116,28 @@ function Gui.refresh(force)
     end
   end
   r.speedCur.Text = Speed.mode
+  if r.tMax then setToggleUI(r.tMax, MaxOut.isOn()) end
+  if r.tSpam then setToggleUI(r.tSpam, Spam.isOn()) end
+  if r.pathBtns then
+    local cur = MaxOut.getPathMode()
+    for mode, b in pairs(r.pathBtns) do
+      local on = (mode == cur)
+      b.BackgroundColor3 = on and THEME.accent or THEME.panel2
+      b.TextColor3 = on and THEME.accentText or THEME.text
+    end
+  end
+  if r.spamTowerBtn then
+    local cur = tostring(Cfg.get("spam_tower", ""))
+    if cur == "" then
+      local list = Gui.macroTowerNames()
+      if #list > 0 then cur = list[1] .. " (toque p/ trocar)"
+      else cur = Gui.tx("spamNoMacro") end
+    end
+    r.spamTowerBtn.Text = cur
+  end
   Gui.updateRows()
 end
+
 -- ============================================================
 --  HOTKEYS (F7 gravar · F8 parar · RightCtrl minimizar)
 -- ============================================================
@@ -4738,6 +5176,7 @@ local function bindHotkeys()
     elseif kc == Enum.KeyCode.RightControl then fire("min") end
   end))
 end
+
 -- ============================================================
 --  UNLOAD / BOOT
 -- ============================================================
@@ -4778,17 +5217,20 @@ local function init()
   AutoReplace.enabled = (Cfg.get("autoreplace", "on") == "on")
   Claim.enabled = (Cfg.get("autoclaim", "on") == "on")
   Claim.idleStatus()
-  -- Tower Snapper: o botão da aba Miscellaneous fica salvo (sem valor salvo vale o CONFIG)
   CONFIG.Snapper = CONFIG.Snapper or {}
   local sv = tostring(Cfg.get("snapper", ""))
   if sv == "on" then CONFIG.Snapper.Enabled = true elseif sv == "off" then CONFIG.Snapper.Enabled = false end
   Speed.mode = Speed.sanitize(Cfg.get("speed", "OFF"))
-  -- estado lembrado do AutoSkip (o script não liga/desliga por conta própria)
   local as = tostring(Cfg.get("autoskip", ""))
   if as == "on" then AutoSkip.last = true elseif as == "off" then AutoSkip.last = false end
-  -- espião de remotes sempre ativo: lembra o AutoSkip mesmo fora da gravação
+  if tostring(Cfg.get("maxout_on", "")) == "" then
+    local d = true
+    if CONFIG.MaxOut.Enabled == false then d = false end
+    Cfg.set("maxout_on", d and "on" or "off")
+  end
+  if tostring(Cfg.get("maxout_path", "")) == "" then Cfg.set("maxout_path", "auto") end
+  if tostring(Cfg.get("spam_on", "")) == "" then Cfg.set("spam_on", "off") end
   Recorder.installSpy()
-  -- Snapper de preview: roda a cada frame, só faz algo durante a gravação
   track(game:GetService("RunService").Heartbeat:Connect(function()
     if Recorder.active then pcall(Recorder.pullStep) end
   end))
@@ -4858,4 +5300,4 @@ local function init()
   Toast.show(Lang.t("loaded"), 4.5, true)
 end
 init()
--- >>> FIM DA PARTE 2/2 <<<
+-- >>> FIM DA PARTE 3/3 <<<
